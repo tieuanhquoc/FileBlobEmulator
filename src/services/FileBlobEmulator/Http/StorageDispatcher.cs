@@ -15,7 +15,7 @@ public interface IStorageProtocol
     /// <summary>Selects the operation. Throws when the request matches none, so nothing runs by accident.</summary>
     OperationRoute Resolve(StorageRequest request);
 
-    ResourceAccess? LoadAccess(string resource);
+    Task<ResourceAccess?> LoadAccessAsync(string resource);
 
     Task WriteErrorAsync(HttpContext http, StorageException failure, string requestId);
 }
@@ -48,13 +48,13 @@ public sealed class StorageDispatcher(
             AddCommonHeaders(request);
             if (HttpMethods.IsOptions(request.Method))
             {
-                Cors.AnswerPreflight(request, properties.Get(kind));
+                Cors.AnswerPreflight(request, await properties.GetAsync(kind));
                 return;
             }
 
-            Cors.AddHeaders(request, properties.Get(kind));
+            Cors.AddHeaders(request, await properties.GetAsync(kind));
             var route = protocol.Resolve(request);
-            var grant = authenticator.Authorize(request, route.Operation, protocol.LoadAccess);
+            var grant = await authenticator.AuthorizeAsync(request, route.Operation, protocol.LoadAccessAsync);
             RejectUnsupportedHeaders(request);
             await route.Handler(request, grant);
         }
@@ -75,6 +75,19 @@ public sealed class StorageDispatcher(
         {
             await ReportAsync(protocol, http, new StorageException(ex.StatusCode, "InvalidInput", ex.Message), requestId);
         }
+        catch (Storage.StorageUnavailableException ex)
+        {
+            // Nothing was changed. Clients answer this status by trying again.
+            logger.LogError(ex, "Request {RequestId} failed because the storage is not available", requestId);
+            await ReportAsync(protocol, http, new StorageException(503, "ServerBusy",
+                "The server is currently unable to receive requests. Please retry your request."), requestId);
+        }
+        catch (Storage.CommitUnknownException ex)
+        {
+            logger.LogError(ex, "Request {RequestId} may or may not have taken effect", requestId);
+            await ReportAsync(protocol, http, new StorageException(500, "OperationTimedOut",
+                "The operation could not be completed within the permitted time. It may or may not have succeeded."), requestId);
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "Request {RequestId} failed", requestId);
@@ -84,7 +97,7 @@ public sealed class StorageDispatcher(
     }
 
     /// <summary>Checks a copy source on this server as if the client had read it itself.</summary>
-    public StorageRequest AuthorizeSource(StorageRequest request, Grant grant, string url, Operation read)
+    public async Task<StorageRequest> AuthorizeSourceAsync(StorageRequest request, Grant grant, string url, Operation read)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             throw StorageException.InvalidHeader("x-ms-copy-source", url);
@@ -104,7 +117,7 @@ public sealed class StorageDispatcher(
             return source;
         try
         {
-            authenticator.Authorize(source, read, _protocols[ServiceKind.Blob].LoadAccess);
+            await authenticator.AuthorizeAsync(source, read, _protocols[ServiceKind.Blob].LoadAccessAsync);
             return source;
         }
         catch (StorageException ex)

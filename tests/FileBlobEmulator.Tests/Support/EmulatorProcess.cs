@@ -16,6 +16,8 @@ public sealed class EmulatorProcess : IAsyncDisposable
     private readonly StringBuilder _output = new();
     private string? _thumbprint;
     private Process? _process;
+    private TestDatabase? _ownDatabase;
+    private TestContent _ownContent = null!;
 
     private EmulatorProcess(string root, bool https)
     {
@@ -27,6 +29,12 @@ public sealed class EmulatorProcess : IAsyncDisposable
 
     public string Root { get; }
     public string DataRoot => Path.Combine(Root, "data");
+
+    /// <summary>Can be exchanged while the server is stopped.</summary>
+    public TestDatabase Database { get; set; } = null!;
+
+    /// <inheritdoc cref="Database"/>
+    public TestContent Content { get; set; } = null!;
     public bool Https { get; }
     public int BlobPort { get; }
     public int QueuePort { get; }
@@ -38,12 +46,32 @@ public sealed class EmulatorProcess : IAsyncDisposable
 
     public static async Task<EmulatorProcess> StartAsync(bool https = false)
     {
+        var server = await CreateAsync(https);
+        await server.StartAgainAsync();
+        return server;
+    }
+
+    /// <summary>Starts a server with its own directory on the database of another one.</summary>
+    public static async Task<EmulatorProcess> StartOnAsync(TestDatabase database)
+    {
+        var server = await CreateAsync();
+        server.Database = database;
+        await server.StartAgainAsync();
+        return server;
+    }
+
+    /// <summary>Prepares a server with an empty store without starting it.</summary>
+    public static async Task<EmulatorProcess> CreateAsync(bool https = false)
+    {
         var root = Path.Combine(Path.GetTempPath(), "fbe-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var server = new EmulatorProcess(root, https);
+        server.Database = server._ownDatabase = await TestDatabase.CreateAsync(server.DataRoot);
+        server.Content = server._ownContent = TestContent.Create(server.DataRoot);
+        if (TestContent.IsS3)
+            await S3Content.PrepareAsync();
         if (https)
             server.CreateCertificate();
-        await server.StartAgainAsync();
         return server;
     }
 
@@ -86,9 +114,7 @@ public sealed class EmulatorProcess : IAsyncDisposable
     public async Task<int> StartExpectingExitAsync()
     {
         Launch();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await _process!.WaitForExitAsync(timeout.Token);
-        return _process.ExitCode;
+        return await WaitForExitAsync();
     }
 
     /// <summary>Starts another server on the same data directory while this one runs.</summary>
@@ -106,6 +132,14 @@ public sealed class EmulatorProcess : IAsyncDisposable
         }
     }
 
+    /// <summary>Waits until the server ends by itself. Returns its exit code.</summary>
+    public async Task<int> WaitForExitAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await _process!.WaitForExitAsync(timeout.Token);
+        return _process.ExitCode;
+    }
+
     /// <summary>Ends the process at once, like a power cut as far as the program is concerned.</summary>
     public async Task KillAsync()
     {
@@ -113,8 +147,16 @@ public sealed class EmulatorProcess : IAsyncDisposable
         await _process.WaitForExitAsync();
     }
 
+    /// <summary>A server that crashed would otherwise only look like one that refuses requests.</summary>
+    public void EnsureRunning()
+    {
+        if (_process!.HasExited)
+            throw new InvalidOperationException($"The server ended by itself with exit code {_process.ExitCode}: {Output}");
+    }
+
     public async Task StopAsync()
     {
+        EnsureRunning();
         using var signal = Process.Start("kill", ["-TERM", _process!.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
         await _process.WaitForExitAsync();
     }
@@ -124,31 +166,34 @@ public sealed class EmulatorProcess : IAsyncDisposable
         if (_process is { HasExited: false })
             await KillAsync();
         _process?.Dispose();
+        if (_ownDatabase is not null)
+            await _ownDatabase.DropAsync();
+        await _ownContent.DeleteAllAsync();
+        // For finding out what a server did in a test that failed.
+        if (Environment.GetEnvironmentVariable("TEST_LOG_DIR") is { Length: > 0 } logs)
+        {
+            Directory.CreateDirectory(logs);
+            await File.WriteAllTextAsync(Path.Combine(logs, Path.GetFileName(Root) + ".log"), Output);
+        }
+
         Directory.Delete(Root, recursive: true);
+    }
+
+    /// <summary>Runs the command verify on the store of this server, which may be running. Returns exit code and output.</summary>
+    public async Task<(int ExitCode, string Output)> VerifyAsync()
+    {
+        using var verification = Process.Start(StartInfo("verify"))!;
+        var errors = verification.StandardError.ReadToEndAsync();
+        var output = await verification.StandardOutput.ReadToEndAsync();
+        await verification.WaitForExitAsync();
+        return (verification.ExitCode, output + await errors);
     }
 
     private void Launch()
     {
         lock (_output)
             _output.Clear();
-        var start = new ProcessStartInfo("dotnet", [Path.Combine(AppContext.BaseDirectory, "FileBlobEmulator.dll")])
-        {
-            UseShellExecute = false, WorkingDirectory = Root, RedirectStandardOutput = true, RedirectStandardError = true
-        };
-        void Set(string name, object value) => start.Environment[name] = value.ToString();
-        Set("BLOB_ACCOUNT_NAME", TestAccount.Name);
-        Set("BLOB_ACCOUNT_KEY", TestAccount.Key);
-        Set("BLOB_ROOT", DataRoot);
-        Set("BLOB_PORTS", BlobPort);
-        Set("QUEUE_PORTS", QueuePort);
-        Set("TABLE_PORTS", TablePort);
-        if (Https)
-        {
-            Set("HTTPS_CERT_PATH", Path.Combine(Root, "cert.pem"));
-            Set("HTTPS_KEY_PATH", Path.Combine(Root, "key.pem"));
-        }
-
-        _process = Process.Start(start)!;
+        _process = Process.Start(StartInfo())!;
         void Collect(object _, DataReceivedEventArgs line)
         {
             lock (_output)
@@ -159,6 +204,30 @@ public sealed class EmulatorProcess : IAsyncDisposable
         _process.ErrorDataReceived += Collect;
         _process.BeginOutputReadLine();
         _process.BeginErrorReadLine();
+    }
+
+    private ProcessStartInfo StartInfo(params string[] arguments)
+    {
+        var start = new ProcessStartInfo("dotnet", [Path.Combine(AppContext.BaseDirectory, "FileBlobEmulator.dll"), .. arguments])
+        {
+            UseShellExecute = false, WorkingDirectory = Root, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        void Set(string name, object value) => start.Environment[name] = value.ToString();
+        Set("BLOB_ACCOUNT_NAME", TestAccount.Name);
+        Set("BLOB_ACCOUNT_KEY", TestAccount.Key);
+        Set("BLOB_ROOT", DataRoot);
+        Set("BLOB_PORTS", BlobPort);
+        Set("QUEUE_PORTS", QueuePort);
+        Set("TABLE_PORTS", TablePort);
+        foreach (var (name, value) in Database.Settings.Concat(Content.Settings))
+            Set(name, value);
+        if (Https)
+        {
+            Set("HTTPS_CERT_PATH", Path.Combine(Root, "cert.pem"));
+            Set("HTTPS_KEY_PATH", Path.Combine(Root, "key.pem"));
+        }
+
+        return start;
     }
 
     private void CreateCertificate()

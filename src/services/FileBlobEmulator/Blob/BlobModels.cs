@@ -1,8 +1,8 @@
+using System.Data.Common;
 using System.Text.Json;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
-using FileBlobEmulator.Storage;
-using Microsoft.Data.Sqlite;
+using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Blob;
 
@@ -56,8 +56,8 @@ public sealed record ContainerRow(
 {
     public const string Columns = "id, name, etag, last_modified, metadata, public_access, acl, lease";
 
-    public static ContainerRow Map(SqliteDataReader row) => new(
-        row.GetInt64(0), row.GetString(1), row.GetString(2), Json.Time(row, 3), Json.Map(row.GetString(4)),
+    public static ContainerRow Map(DbDataReader row) => new(
+        row.GetInt64(0), KeyCodec.Read(row, 1), row.GetString(2), Json.Time(row, 3), Json.Map(row.GetString(4)),
         row.IsDBNull(5) ? null : row.GetString(5), AccessPolicies.Load(row.GetString(6)),
         Lease.Load(row.IsDBNull(7) ? null : row.GetString(7)));
 }
@@ -68,17 +68,17 @@ public sealed record BlobRow(
     BlobState State, Lease? Lease)
 {
     public const string Columns =
-        "id, container_id, name, snapshot, type, length, etag, created, last_modified, headers, metadata, tags, state, lease";
+        "id, container_id, name, full_name, snapshot, type, length, etag, created, last_modified, headers, metadata, tags, state, lease";
 
     public bool IsSnapshot => !Snapshot.Equals(Schema.BaseBlob, StringComparison.Ordinal);
 
     /// <summary>Block blobs without an explicit tier report the account default.</summary>
     public bool TierInferred => Tier is not null && State.Tier is null;
 
-    public static BlobRow Map(SqliteDataReader row) => new(
-        row.GetInt64(0), row.GetInt64(1), row.GetString(2), row.GetString(3), row.GetString(4), row.GetInt64(5), row.GetString(6),
-        Json.Time(row, 7), Json.Time(row, 8), Json.Load<BlobHeaders>(row.GetString(9)), Json.Map(row.GetString(10)),
-        Json.Map(row.GetString(11)), Json.Load<BlobState>(row.GetString(12)), Lease.Load(row.IsDBNull(13) ? null : row.GetString(13)));
+    public static BlobRow Map(DbDataReader row) => new(
+        row.GetInt64(0), row.GetInt64(1), KeyCodec.Read(row, 2, 3), KeyCodec.Read(row, 4), row.GetString(5), row.GetInt64(6), row.GetString(7),
+        Json.Time(row, 8), Json.Time(row, 9), Json.Load<BlobHeaders>(row.GetString(10)), Json.Map(row.GetString(11)),
+        Json.Map(row.GetString(12)), Json.Load<BlobState>(row.GetString(13)), Lease.Load(row.IsDBNull(14) ? null : row.GetString(14)));
 
     /// <summary>Reported access tier. Append blobs have none, page blobs only an explicit one.</summary>
     public string? Tier => State.Tier ?? (Type is BlobTypes.Block && Id != 0 ? "Hot" : null);
@@ -104,5 +104,5 @@ internal static class Json
     public static Dictionary<string, string> Map(string json) =>
         json.Equals("{}", StringComparison.Ordinal) ? [] : Load<Dictionary<string, string>>(json);
 
-    public static DateTimeOffset Time(SqliteDataReader row, int column) => new(row.GetInt64(column), TimeSpan.Zero);
+    public static DateTimeOffset Time(DbDataReader row, int column) => new(row.GetInt64(column), TimeSpan.Zero);
 }

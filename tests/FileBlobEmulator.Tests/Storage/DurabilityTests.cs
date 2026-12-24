@@ -6,7 +6,6 @@ using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
 using FileBlobEmulator.Tests.Support;
-using Microsoft.Data.Sqlite;
 
 namespace FileBlobEmulator.Tests.Storage;
 
@@ -19,10 +18,11 @@ public sealed class DurabilityTests
         await using var server = await EmulatorProcess.StartAsync();
         await Client(server).CreateBlobContainerAsync("kill");
         var acknowledged = new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
-        for (var round = 0; round < 6; round++)
+        const int rounds = 6, parallelWriters = 12;
+        for (var round = 0; round < rounds; round++)
         {
             var container = Client(server).GetBlobContainerClient("kill");
-            var writers = Enumerable.Range(0, 12).Select(writer => Task.Run(() => WriteUntilKilledAsync(container, round, writer, acknowledged))).ToList();
+            var writers = Enumerable.Range(0, parallelWriters).Select(writer => Task.Run(() => WriteUntilKilledAsync(container, round, writer, acknowledged))).ToList();
             await Task.Delay(Random.Shared.Next(200, 900));
             await server.KillAsync();
             await Task.WhenAll(writers);
@@ -32,7 +32,7 @@ public sealed class DurabilityTests
         Assert.True(acknowledged.Count > 100, $"Only {acknowledged.Count} writes happened, too few to prove anything.");
         await CheckContentAsync(Client(server).GetBlobContainerClient("kill"), acknowledged);
         await server.StopAsync();
-        CheckFiles(server);
+        await StoreCheck.IsConsistentAsync(server, TestContent.IsS3 ? rounds * parallelWriters : 0);
     }
 
     private static async Task WriteUntilKilledAsync(BlobContainerClient container, int round, int writer, ConcurrentDictionary<string, byte[]> acknowledged)
@@ -110,12 +110,31 @@ public sealed class DurabilityTests
         }
 
         await server.StopAsync();
-        CheckFiles(server);
+        await StoreCheck.IsConsistentAsync(server);
+    }
+
+    /// <summary>The old content is still being sent when the blob gets new content, or is gone.</summary>
+    [Fact]
+    public async Task A_download_gets_the_old_content_to_the_end()
+    {
+        await using var server = await EmulatorProcess.StartAsync();
+        var container = (await Client(server).CreateBlobContainerAsync("box")).Value;
+        var old = Expect.RandomBytes(100 * 1024 * 1024);
+        var blob = container.GetBlobClient("big");
+        await blob.UploadAsync(new BinaryData(old));
+        var downloads = await Task.WhenAll(Enumerable.Range(0, 3).Select(async _ => (await blob.DownloadStreamingAsync()).Value.Content));
+        await blob.UploadAsync(new BinaryData(Expect.RandomBytes(1000)), overwrite: true);
+        await blob.DeleteAsync();
+        foreach (var download in downloads)
+            Assert.Equal(SHA256.HashData(old), await SHA256.HashDataAsync(download));
+        await server.StopAsync();
+        await StoreCheck.IsConsistentAsync(server);
     }
 
     [Fact]
     public async Task Leftovers_go_to_quarantine_and_come_back_when_needed()
     {
+        Assert.SkipWhen(TestContent.IsS3, "S3 has no unfinished files, and listing a bucket at every start would take too long.");
         await using var server = await EmulatorProcess.StartAsync();
         var container = (await Client(server).CreateBlobContainerAsync("box")).Value;
         await container.GetBlobClient("x").UploadAsync(BinaryData.FromString("keep me"));
@@ -134,7 +153,7 @@ public sealed class DurabilityTests
         var left = Directory.GetFiles(quarantine, "*", SearchOption.AllDirectories);
         Assert.Contains(left, path => path.Contains(orphan, StringComparison.Ordinal));
         Assert.Contains(left, path => path.Contains("half", StringComparison.Ordinal));
-        CheckFiles(server);
+        await StoreCheck.IsConsistentAsync(server);
     }
 
     [Fact]
@@ -144,58 +163,57 @@ public sealed class DurabilityTests
         var container = (await Client(server).CreateBlobContainerAsync("box")).Value;
         await container.GetBlobClient("x").UploadAsync(BinaryData.FromString("gone"));
         await server.StopAsync();
-        File.Delete(Directory.GetFiles(Path.Combine(server.DataRoot, "chunks"), "*", SearchOption.AllDirectories).Single());
+        await server.Content.LoseAsync((await server.Content.IdsAsync()).Single());
         await server.StartAgainAsync();
-        Assert.Contains("missing", server.Output, StringComparison.OrdinalIgnoreCase);
         await Expect.ErrorAsync(500, "InternalError", () => container.GetBlobClient("x").DownloadContentAsync());
+        Assert.Contains("missing", server.Output, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
-    [InlineData("metadata.db is gone")]
+    [InlineData("the metadata is gone")]
     [InlineData("store.id is gone")]
-    [InlineData("metadata.db belongs to another store")]
-    [InlineData("directory of the old version")]
+    [InlineData("the metadata belongs to another store")]
+    [InlineData("data of another program or the old version")]
     public async Task Refuses_to_start_when_the_data_does_not_fit_together(string problem)
     {
         await using var server = await EmulatorProcess.StartAsync();
         await (await Client(server).CreateBlobContainerAsync("box")).Value.GetBlobClient("x").UploadAsync(BinaryData.FromString("x"));
         await server.StopAsync();
-        var database = Path.Combine(server.DataRoot, "metadata.db");
+        await using var other = await EmulatorProcess.StartAsync();
+        await other.StopAsync();
         switch (problem)
         {
-            case "metadata.db is gone":
-                File.Delete(database);
+            case "the metadata is gone":
+                await server.Database.EraseAsync();
                 break;
             case "store.id is gone":
-                File.Delete(Path.Combine(server.DataRoot, "store.id"));
+                await server.Content.LoseStoreIdAsync();
                 break;
-            case "metadata.db belongs to another store":
-                await using (var other = await EmulatorProcess.StartAsync())
-                {
-                    await other.StopAsync();
-                    File.Copy(Path.Combine(other.DataRoot, "metadata.db"), database, overwrite: true);
-                }
-
+            case "the metadata belongs to another store":
+                if (TestDatabase.IsLocal)
+                    File.Copy(Path.Combine(other.DataRoot, "metadata.db"), Path.Combine(server.DataRoot, "metadata.db"), overwrite: true);
+                else
+                    server.Database = other.Database;
                 break;
             default:
-                Directory.Delete(server.DataRoot, recursive: true);
-                Directory.CreateDirectory(Path.Combine(server.DataRoot, "my-container"));
-                await File.WriteAllTextAsync(Path.Combine(server.DataRoot, "my-container", "file.txt"), "old data");
+                await server.Database.EraseAsync();
+                await server.Content.ReplaceByOtherDataAsync();
                 break;
         }
 
-        var before = Snapshot(server.DataRoot);
+        var before = await FingerprintAsync(server);
         Assert.Equal(1, await server.StartExpectingExitAsync());
         Assert.Contains("Nothing was changed", server.Output, StringComparison.Ordinal);
-        Assert.Subset(Snapshot(server.DataRoot), before);
+        Assert.Subset(await FingerprintAsync(server), before);
     }
 
     [Fact]
-    public async Task Two_servers_cannot_share_a_directory()
+    public async Task Two_servers_cannot_share_a_store()
     {
         await using var server = await EmulatorProcess.StartAsync();
         Assert.Equal(1, await server.StartSecondExpectingExitAsync());
-        Assert.Contains("in use by another process", server.Output, StringComparison.Ordinal);
+        // Without a directory of their own, the servers meet at the database.
+        Assert.Contains(TestContent.IsS3 && !TestDatabase.IsLocal ? "in use by another server" : "in use by another process", server.Output, StringComparison.Ordinal);
     }
 
     private static BlobServiceClient Client(EmulatorProcess server) => new(new Uri($"http://127.0.0.1:{server.BlobPort}/{TestAccount.Name}"),
@@ -214,34 +232,6 @@ public sealed class DurabilityTests
         });
     }
 
-    /// <summary>Metadata and files agree exactly: every reference has its file, and no file is left over.</summary>
-    private static void CheckFiles(EmulatorProcess server)
-    {
-        using var connection = new SqliteConnection($"Data Source={Path.Combine(server.DataRoot, "metadata.db")};Pooling=False");
-        connection.Open();
-        var referenced = Column(connection, "SELECT chunk_id FROM extents UNION SELECT chunk_id FROM blocks");
-        var registered = Column(connection, "SELECT id FROM chunks");
-        var files = Directory.GetFiles(Path.Combine(server.DataRoot, "chunks"), "*", SearchOption.AllDirectories)
-            .Select(path => Path.GetFileName(path)!).ToHashSet(StringComparer.Ordinal);
-        Assert.True(referenced.SetEquals(registered), "The chunks table does not match the references.");
-        Assert.True(referenced.SetEquals(files), $"{referenced.Count} referenced chunks but {files.Count} files.");
-        Assert.Equal("ok", Column(connection, "PRAGMA integrity_check").Single());
-    }
-
-    private static HashSet<string> Column(SqliteConnection connection, [System.Diagnostics.CodeAnalysis.ConstantExpected] string sql)
-    {
-        using var command = connection.CreateCommand();
-#pragma warning disable CA2100 // Constants of this test.
-        command.CommandText = sql;
-#pragma warning restore CA2100
-        using var reader = command.ExecuteReader();
-        var values = new HashSet<string>(StringComparer.Ordinal);
-        while (reader.Read())
-            values.Add(reader.GetString(0));
-        return values;
-    }
-
-    private static HashSet<string> Snapshot(string directory) => Directory.GetFiles(directory, "*", SearchOption.AllDirectories)
-        .Where(path => Path.GetFileName(path) is not (".lock" or "metadata.db-shm" or "metadata.db-wal"))
-        .Select(path => path + ":" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))).ToHashSet(StringComparer.Ordinal);
+    private static async Task<HashSet<string>> FingerprintAsync(EmulatorProcess server) =>
+        [.. await server.Content.FingerprintAsync(), .. DiskContent.Fingerprint(server.DataRoot)];
 }

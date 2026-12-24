@@ -6,13 +6,15 @@
 
 An emulator for Azure Blob, Queue and Table Storage. It speaks the same protocol as Azurite and is built to not lose data:
 
-- A write is confirmed only after content and metadata are on disk.
+- A write is confirmed only after content and metadata are stored, on disk or in S3 and a database server.
 - Committed content is deleted only by the request that removes its last reference. No job looks for unused content.
 - The one thing that expires is blocks that were uploaded but never committed, 7 days after the last block of that blob, as in Azure.
-- Files left over from a crash are moved to `quarantine/`, not deleted.
-- The server refuses to start when the database and the content directory do not belong together.
+- Files left over from a crash are moved to `quarantine/`, not deleted. In S3 they stay where they are and `verify` lists them.
+- The server refuses to start when the metadata and the content do not belong together, or when another server uses them.
 
-It is meant for development and tests on one machine. Do not expose it to the internet.
+Content can be in files or in S3, and metadata in SQLite, PostgreSQL, SQL Server or MySQL.
+
+It is meant for development and tests with one server. Do not expose it to the internet.
 
 ## Quick Start
 
@@ -77,6 +79,23 @@ All settings are environment variables.
 | `HTTPS_KEY_PATH` | Private key of a PEM certificate | none |
 | `HTTPS_CERT_PASSWORD` | Password of a PFX certificate | none |
 
+### Where Data Is Stored
+
+Content of blobs and everything else (names, properties, queues, tables) are stored in two places that are chosen separately. The defaults need nothing but a directory.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `CONTENT_STORE` | `disk` or `s3` | `disk` |
+| `S3_BUCKET` | Existing bucket, the server does not create one | required for `s3` |
+| `S3_PREFIX` | Beginning of all object keys. Every store needs a prefix of its own | none |
+| `S3_REGION` | Region of the bucket, `AWS_REGION` works too | required for AWS |
+| `S3_ENDPOINT` | URL of a service that is compatible with S3 | AWS |
+| `S3_PATH_STYLE` | `true` puts the bucket into the path instead of the host name | `true` with `S3_ENDPOINT`, otherwise `false` |
+| `METADATA_STORE` | `sqlite`, `postgres`, `sqlserver` or `mysql` | `sqlite` |
+| `METADATA_CONNECTION` | Connection string of the database server. It is never logged | required except for `sqlite` |
+
+Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` or the role of the machine.
+
 `GET /health` answers `ok` when the server is ready.
 
 ## What Is Supported
@@ -96,7 +115,60 @@ All settings are environment variables.
 
 **Not supported:** file shares, Data Lake (`.dfs`), blob versioning, soft delete, object replication, encryption with customer keys, and copying from another server. Requests that depend on an unsupported header are refused instead of being ignored.
 
+## S3 and Database Servers
+
+[compose.sample.yml](compose.sample.yml) runs the server with PostgreSQL and a bucket. Without files of its own, the container needs no volume.
+
+| Content | Metadata | Notes |
+|---------|----------|-------|
+| disk | sqlite | The default. One directory holds everything |
+| disk | database server | Back up both together |
+| s3 | database server | No local disk is needed |
+| s3 | sqlite | Losing the SQLite file loses the names of all blobs, although their content is still in S3 |
+
+An existing store cannot be switched to another place. Start a second server with the new settings and copy with the [importer](#import-from-azurite), which accepts this server as the source too.
+
+### Rules for the Bucket
+
+- **No lifecycle rule may delete or archive objects**, because the server cannot know that they are gone. The only useful rule is `AbortIncompleteMultipartUpload`, which removes uploads that a crash interrupted.
+- The credentials need `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` for the objects and `s3:ListBucket` for the bucket.
+- A copy of the database must never run with the bucket and prefix of the original. Both would take the same objects for their own, and one would delete what the other still uses.
+- Uploads are buffered in memory, up to 64 MB for small ones plus a quarter of the available memory (between 64 and 512 MB) for the rest. Further uploads wait.
+- When S3 does not answer, requests fail with status 503 after 30 seconds, large uploads after about 3 minutes. An upload that failed changes nothing.
+
+### Rules for the Database
+
+- The database has to exist and to be empty. The server creates its tables at the first start.
+- Tested with PostgreSQL 17, SQL Server 2022 and MySQL 8.4. MariaDB is refused.
+- SQL Server needs `ALTER DATABASE <name> SET ALLOW_SNAPSHOT_ISOLATION ON` once. With a self-signed certificate, as in its Docker image, add `TrustServerCertificate=True` to the connection string.
+- The server does not start on settings that can lose confirmed changes: `fsync=off` in PostgreSQL, `innodb_flush_log_at_trx_commit` other than 1 or a binary log without `sync_binlog=1` in MySQL, and `DELAYED_DURABILITY = FORCED` in SQL Server.
+- Only one server can use a database. After a crash, the next start waits a few seconds to make sure that the old one is really gone.
+- When a connection breaks during a commit, the server finds out whether the change was stored before it answers. If it cannot find out within a minute, the request fails with `OperationTimedOut` and the content is kept.
+
+```
+METADATA_STORE=postgres    METADATA_CONNECTION=Host=db;Database=storage;Username=storage;Password=<password>
+METADATA_STORE=sqlserver   METADATA_CONNECTION=Server=db;Database=storage;User ID=storage;Password=<password>
+METADATA_STORE=mysql       METADATA_CONNECTION=Server=db;Database=storage;User ID=storage;Password=<password>
+```
+
+### Check a Store
+
+`verify` compares metadata and content. It only reads, and it can run while the server is running. Use the settings of the server:
+
+```bash
+dotnet run --project src/services/FileBlobEmulator -- verify
+docker exec storage dotnet FileBlobEmulator.dll verify
+```
+
+It lists content that is missing or has the wrong length together with the blobs that use it, and ends with exit code 1 then. It also lists content older than a day that nothing refers to, which a crash during an upload can leave in S3. It does not delete anything.
+
+### Backup
+
+Stop the server, then back up the database and the bucket. With versioning on the bucket, keep old versions longer than the backups of the database. An old backup of the database refers to objects that were deleted since then, and `verify` shows which ones.
+
 ## Data Directory
+
+Used for content on disk and for SQLite.
 
 | Path | Content |
 |------|---------|
@@ -111,7 +183,7 @@ All settings are environment variables.
 
 ## Upgrading from Earlier Versions
 
-The data format changed. The server does not start on a `blob-data` directory of an earlier version and leaves it untouched. Use an empty directory, and keep the old version if you still need that data.
+The data format changed. The server does not start on a `blob-data` directory of the version that stored one file per blob, and leaves it untouched. Use an empty directory, and keep the old version if you still need that data.
 
 Requests without credentials worked in earlier versions. They are refused now.
 
@@ -139,6 +211,18 @@ dotnet test --project tests/FileBlobEmulator.Tests
 ```
 
 The tests start the real server on free ports with a temporary directory, use the Azure SDKs, and kill the server while it writes. To run the protocol tests against another server, for example Azurite, set `TEST_ENDPOINTS` to `blob-url,queue-url,table-url`.
+
+The same tests run against other stores:
+
+| Variable | Value |
+|----------|-------|
+| `TEST_METADATA` | `postgres`, `sqlserver` or `mysql` |
+| `TEST_METADATA_CONNECTION` | Connection string of a user who may create databases. Every test gets a database of its own |
+| `TEST_CONTENT` | `s3` |
+| `TEST_S3_ENDPOINT` | URL of the S3 test service. Credentials come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` |
+| `TEST_LOG_DIR` | Directory for the output of every server the tests start, to look into a failure |
+
+One run writes about 3 GB to S3. When the test service is full, servers do not start or answer 503.
 
 Every build runs the .NET, Meziantou and banned-API analyzers. Packages are set in `Directory.Build.props`, severities in `.editorconfig`, and APIs that can lose stored data in `BannedSymbols.txt`.
 

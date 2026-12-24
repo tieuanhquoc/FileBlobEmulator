@@ -2,7 +2,8 @@ using System.Globalization;
 using System.Xml.Linq;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
-using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Content;
+using FileBlobEmulator.Storage.Metadata;
 using static FileBlobEmulator.Http.ProtocolParts;
 
 namespace FileBlobEmulator.Blob;
@@ -17,17 +18,17 @@ public sealed partial class BlobProtocol
     {
         if (HttpMethods.IsHead(request.Method) || request.HasQuery("comp"))
         {
-            var row = storage.Database.Read(db => FindForRead(db, request).Blob);
+            var row = await storage.Database.ReadAsync(db => FindForRead(db, request).Blob);
             WriteBlobHeaders(request, row);
             request.Http.Response.ContentLength = HttpMethods.IsHead(request.Method) ? row.Length : 0;
             return;
         }
 
         var range = ByteRange.FromRequest(request);
-        var (blob, content) = OpenContent(request, FindForRead, range);
+        var (blob, content) = await OpenContentAsync(request, FindForRead, range);
         await using (content.ConfigureAwait(false))
         {
-            content.OpenFirst();
+            await content.OpenFirstAsync(request.Aborted);
             var body = await AddRangeChecksumAsync(request, range, content);
             WriteBlobHeaders(request, blob);
             var response = request.Http.Response;
@@ -61,16 +62,16 @@ public sealed partial class BlobProtocol
     }
 
     /// <summary>
-    /// Opens content that matches the returned row. The files are pinned first and the row is checked again after that:
+    /// Opens content that matches the returned row. The chunks are pinned first and the row is checked again after that:
     /// if it is unchanged, any later delete sees the pin.
     /// </summary>
-    private (BlobRow Blob, BlobContentStream Content) OpenContent(
+    private async Task<(BlobRow Blob, BlobContentStream Content)> OpenContentAsync(
         StorageRequest request, Func<Db, StorageRequest, (ContainerRow Container, BlobRow Blob)> find, ByteRange? range)
     {
         while (true)
         {
             request.Aborted.ThrowIfCancellationRequested();
-            var (blob, offset, length, extents) = storage.Database.Read(db =>
+            var (blob, offset, length, extents) = await storage.Database.ReadAsync(db =>
             {
                 var row = find(db, request).Blob;
                 if (row.IsArchived)
@@ -79,9 +80,19 @@ public sealed partial class BlobProtocol
                 return (row, start, count, db.Extents(row.Id, start, start + count));
             });
             var pin = storage.Chunks.Pin(extents.Select(extent => extent.ChunkId).Distinct(StringComparer.Ordinal).ToList());
-            if (blob.ETag.Equals(storage.Database.Read(db => db.ETagOf(blob.Id)), StringComparison.Ordinal))
+            var isCurrent = false;
+            try
+            {
+                isCurrent = blob.ETag.Equals(await storage.Database.ReadAsync(db => db.ETagOf(blob.Id)), StringComparison.Ordinal);
+            }
+            finally
+            {
+                if (!isCurrent)
+                    pin.Dispose();
+            }
+
+            if (isCurrent)
                 return (blob, new BlobContentStream(storage.Chunks, extents, offset, length, pin));
-            pin.Dispose();
         }
     }
 
@@ -171,7 +182,7 @@ public sealed partial class BlobProtocol
         var type = request.Query("blocklisttype") ?? "committed";
         if (type is not ("committed" or "uncommitted" or "all"))
             throw StorageException.InvalidQuery("blocklisttype", type);
-        var (blob, committed, staged) = storage.Database.Read(db =>
+        var (blob, committed, staged) = await storage.Database.ReadAsync(db =>
         {
             var container = db.GetContainer(ContainerOf(request));
             var name = BlobOf(request);

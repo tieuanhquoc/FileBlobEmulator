@@ -25,19 +25,7 @@ public sealed partial class BlobProtocol
         var marker = request.Query("marker") ?? "";
         var limit = MaxResults(request);
         var withMetadata = Includes(request).Contains("metadata", StringComparer.OrdinalIgnoreCase);
-        var rows = storage.Database.Read(db =>
-        {
-            var found = new List<ContainerRow>();
-            db.Scan($"SELECT {ContainerRow.Columns} FROM containers WHERE name >= ?1 AND name > ?2 ORDER BY name", row =>
-            {
-                if (!row.GetString(1).StartsWith(prefix, StringComparison.Ordinal))
-                    return false;
-                found.Add(ContainerRow.Map(row));
-                return found.Count <= limit;
-            }, prefix, marker);
-            return found;
-        });
-
+        var rows = await storage.Database.ReadAsync(db => db.ContainersAfter(prefix, marker, limit + 1));
         var more = rows.Count > limit;
         await XmlBody.WriteAsync(request.Http, 200, new XElement("EnumerationResults",
             new XAttribute("ServiceEndpoint", request.Endpoint + "/"),
@@ -81,22 +69,10 @@ public sealed partial class BlobProtocol
         var filter = BlobTagFilter.Parse(where);
         var limit = MaxResults(request);
         var after = request.LongQuery("marker") ?? 0;
-        var found = storage.Database.Read(db =>
+        var found = await storage.Database.ReadAsync(db =>
         {
             var container = request.Resource is null ? null : db.GetContainer(request.Resource);
-            var matches = new List<(long Id, string Container, string Name, Dictionary<string, string> Tags)>();
-            db.Scan(
-                """
-                SELECT blobs.id, containers.name, blobs.name, blobs.tags FROM blobs JOIN containers ON containers.id = container_id
-                WHERE blobs.id > ?1 AND snapshot = '~' AND tags <> '{}' AND (?2 IS NULL OR container_id = ?2) ORDER BY blobs.id
-                """, row =>
-                {
-                    var tags = Json.Map(row.GetString(3));
-                    if (filter.Matches(row.GetString(1), tags))
-                        matches.Add((row.GetInt64(0), row.GetString(1), row.GetString(2), tags));
-                    return matches.Count <= limit;
-                }, after, container?.Id);
-            return matches;
+            return db.TaggedBlobsAfter(container?.Id, after).Where(blob => filter.Matches(blob.Container, blob.Tags)).Take(limit + 1).ToList();
         });
 
         var next = found.Count > limit ? found[limit - 1].Id.ToString(CultureInfo.InvariantCulture) : "";

@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 
-namespace FileBlobEmulator.Storage;
+namespace FileBlobEmulator.Storage.Content;
 
 /// <summary>CRC-64/NVME, the polynomial Azure Storage uses for x-ms-content-crc64.</summary>
 internal sealed class StorageCrc64

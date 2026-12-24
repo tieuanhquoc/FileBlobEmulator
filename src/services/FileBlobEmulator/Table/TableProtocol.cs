@@ -3,6 +3,7 @@ using System.Text.Json;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
 using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Metadata;
 using static FileBlobEmulator.Http.ProtocolParts;
 
 namespace FileBlobEmulator.Table;
@@ -28,8 +29,8 @@ public sealed partial class TableProtocol(StorageEngine storage, ServiceProperti
 
     public ServiceKind Kind => ServiceKind.Table;
 
-    public ResourceAccess? LoadAccess(string resource) =>
-        storage.Database.Read(db => db.FindTable(resource)) is { } table ? new ResourceAccess(null, table.Policies) : null;
+    public async Task<ResourceAccess?> LoadAccessAsync(string resource) =>
+        await storage.Database.ReadAsync(db => db.FindTable(resource)) is { } table ? new ResourceAccess(null, table.Policies) : null;
 
     public Task WriteErrorAsync(HttpContext http, StorageException failure, string requestId) =>
         TableJson.WriteAsync(http, failure.Status, MetadataLevel.Minimal, json => TableJson.WriteError(json, failure, requestId));
@@ -89,18 +90,9 @@ public sealed partial class TableProtocol(StorageEngine storage, ServiceProperti
         var limit = PageSize(request);
         var level = TableJson.LevelOf(request);
         var start = DecodeKey(request, "NextTableName") ?? "";
-        var names = storage.Database.Read(db =>
-        {
-            var found = new List<string>();
-            db.Scan("SELECT name FROM tables WHERE name >= ?1 ORDER BY name", row =>
-            {
-                var name = row.GetString(0);
-                if (filter.Matches(property => property is "TableName" ? new EdmValue(EdmType.String, name) : null))
-                    found.Add(name);
-                return found.Count <= limit;
-            }, start);
-            return found;
-        });
+        var names = await storage.Database.ReadAsync(db => db.TablesFrom(start).Select(table => table.Name)
+            .Where(name => filter.Matches(property => property is "TableName" ? new EdmValue(EdmType.String, name) : null))
+            .Take(limit + 1).ToList());
         if (names.Count > limit)
             request.Http.Response.Headers["x-ms-continuation-NextTableName"] = EncodeKey(names[limit]);
         await TableJson.WriteAsync(request.Http, 200, level, json =>
@@ -121,7 +113,7 @@ public sealed partial class TableProtocol(StorageEngine storage, ServiceProperti
 
     private async Task GetTable(StorageRequest request, string name)
     {
-        var table = storage.Database.Read(db => db.GetTable(name));
+        var table = await storage.Database.ReadAsync(db => db.GetTable(name));
         await WriteTableAsync(request, 200, table.Name);
     }
 
@@ -162,7 +154,7 @@ public sealed partial class TableProtocol(StorageEngine storage, ServiceProperti
     }
 
     private async Task GetTableAcl(StorageRequest request, Grant grant) => await XmlBody.WriteAsync(request.Http, 200,
-        AccessPolicies.ToXml(storage.Database.Read(db => db.GetTable(request.Resource!)).Policies));
+        AccessPolicies.ToXml((await storage.Database.ReadAsync(db => db.GetTable(request.Resource!))).Policies));
 
     private async Task SetTableAcl(StorageRequest request, Grant grant)
     {

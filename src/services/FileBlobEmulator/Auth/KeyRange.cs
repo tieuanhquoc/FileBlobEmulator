@@ -1,4 +1,4 @@
-using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Auth;
 

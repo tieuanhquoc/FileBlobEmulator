@@ -1,0 +1,48 @@
+# The emulator with metadata in PostgreSQL and content in a bucket that exists already.
+#
+#   export POSTGRES_PASSWORD=... S3_BUCKET=... S3_REGION=... AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
+#   docker compose -f compose.sample.yml up -d
+services:
+  storage:
+    image: tieuanhquoc/fileblobemulator:latest
+    depends_on:
+      database:
+        condition: service_healthy
+    restart: unless-stopped
+    # Time to finish what clients are uploading. The server normally needs less than 45 seconds.
+    stop_grace_period: 60s
+    ports:
+      - "127.0.0.1:10000:10000"
+      - "127.0.0.1:10001:10001"
+      - "127.0.0.1:10002:10002"
+    environment:
+      BLOB_ACCOUNT_NAME: devstoreaccount1
+      # The public key of the storage emulator. Use another one when others can reach the ports.
+      BLOB_ACCOUNT_KEY: ${BLOB_ACCOUNT_KEY:-Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==}
+      METADATA_STORE: postgres
+      METADATA_CONNECTION: Host=database;Database=storage;Username=storage;Password=${POSTGRES_PASSWORD:?}
+      CONTENT_STORE: s3
+      S3_BUCKET: ${S3_BUCKET:?}
+      S3_PREFIX: ${S3_PREFIX:-emulator}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      # Only for services other than AWS.
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?}
+
+  database:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: storage
+      POSTGRES_DB: storage
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "storage", "-h", "127.0.0.1"]
+      interval: 3s
+      retries: 20
+
+volumes:
+  database:

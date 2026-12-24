@@ -4,6 +4,7 @@ using System.Xml.Linq;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
 using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Metadata;
 using static FileBlobEmulator.Http.ProtocolParts;
 
 namespace FileBlobEmulator.Queue;
@@ -36,8 +37,8 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
 
     public ServiceKind Kind => ServiceKind.Queue;
 
-    public ResourceAccess? LoadAccess(string resource) =>
-        storage.Database.Read(db => db.FindQueue(resource)) is { } queue ? new ResourceAccess(null, queue.Policies) : null;
+    public async Task<ResourceAccess?> LoadAccessAsync(string resource) =>
+        await storage.Database.ReadAsync(db => db.FindQueue(resource)) is { } queue ? new ResourceAccess(null, queue.Policies) : null;
 
     public Task WriteErrorAsync(HttpContext http, StorageException failure, string requestId) =>
         XmlBody.WriteAsync(http, failure.Status, StorageDispatcher.ErrorXml(failure, requestId));
@@ -93,18 +94,7 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
         var marker = request.Query("marker") ?? "";
         var limit = MaxResults(request);
         var withMetadata = Includes(request).Contains("metadata", StringComparer.OrdinalIgnoreCase);
-        var rows = storage.Database.Read(db =>
-        {
-            var found = new List<QueueRow>();
-            db.Scan($"SELECT {QueueRow.Columns} FROM queues WHERE name >= ?1 AND name > ?2 ORDER BY name", row =>
-            {
-                if (!row.GetString(1).StartsWith(prefix, StringComparison.Ordinal))
-                    return false;
-                found.Add(QueueRow.Map(row));
-                return found.Count <= limit;
-            }, prefix, marker);
-            return found;
-        });
+        var rows = await storage.Database.ReadAsync(db => db.QueuesAfter(prefix, marker, limit + 1));
         await XmlBody.WriteAsync(request.Http, 200, new XElement("EnumerationResults",
             new XAttribute("ServiceEndpoint", request.Endpoint + "/"),
             Optional("Prefix", prefix), Optional("Marker", marker), new XElement("MaxResults", limit),
@@ -138,9 +128,9 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
         request.Http.Response.StatusCode = 204;
     }
 
-    private Task GetQueueMetadata(StorageRequest request, Grant grant)
+    private async Task GetQueueMetadata(StorageRequest request, Grant grant)
     {
-        var (queue, count) = storage.Database.Read(db =>
+        var (queue, count) = await storage.Database.ReadAsync(db =>
         {
             var row = db.GetQueue(request.Resource);
             return (row, db.CountMessages(row.Id, request.Now));
@@ -148,7 +138,6 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
         WriteMetadataHeaders(request.Http.Response.Headers, queue.Metadata);
         request.Http.Response.Headers["x-ms-approximate-messages-count"] = count.ToString(CultureInfo.InvariantCulture);
         request.Http.Response.ContentLength = 0;
-        return Task.CompletedTask;
     }
 
     private async Task SetQueueMetadata(StorageRequest request, Grant grant)
@@ -159,7 +148,7 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
     }
 
     private async Task GetQueueAcl(StorageRequest request, Grant grant) => await XmlBody.WriteAsync(request.Http, 200,
-        AccessPolicies.ToXml(storage.Database.Read(db => db.GetQueue(request.Resource)).Policies));
+        AccessPolicies.ToXml((await storage.Database.ReadAsync(db => db.GetQueue(request.Resource))).Policies));
 
     private async Task SetQueueAcl(StorageRequest request, Grant grant)
     {
@@ -191,7 +180,7 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
         var count = MessageCount(request);
         var hidden = InRange(request, "visibilitytimeout", 1, MaxVisibilityTimeout) ?? DefaultVisibilityTimeout;
         // Clients poll empty queues all the time. Looking first avoids a disk write for each of those polls.
-        var anything = storage.Database.Read(db => db.VisibleMessages(db.GetQueue(request.Resource).Id, request.Now, 1).Count > 0);
+        var anything = await storage.Database.ReadAsync(db => db.VisibleMessages(db.GetQueue(request.Resource).Id, request.Now, 1).Count > 0);
         var messages = !anything
             ? []
             : await storage.Database.WriteAsync(db =>
@@ -212,7 +201,7 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
     private async Task PeekMessages(StorageRequest request, Grant grant)
     {
         var count = MessageCount(request);
-        var messages = storage.Database.Read(db => db.VisibleMessages(db.GetQueue(request.Resource).Id, request.Now, count));
+        var messages = await storage.Database.ReadAsync(db => db.VisibleMessages(db.GetQueue(request.Resource).Id, request.Now, count));
         await XmlBody.WriteAsync(request.Http, 200, new XElement("QueueMessagesList", messages.Select(message =>
             new XElement("QueueMessage", Identity(message), Content(message)))));
     }

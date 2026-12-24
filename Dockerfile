@@ -3,8 +3,9 @@ WORKDIR /app
 EXPOSE 10000 10001 10002
 
 # Update Alpine packages to get latest security fixes for BusyBox
+# krb5-libs: the drivers of PostgreSQL and SQL Server look for it, and print an error without it.
 RUN apk update && apk upgrade --no-cache && \
-    apk add --no-cache icu-libs && \
+    apk add --no-cache icu-libs krb5-libs && \
     rm -rf /var/cache/apk/*
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS build

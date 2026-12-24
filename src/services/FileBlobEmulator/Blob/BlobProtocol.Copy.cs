@@ -1,6 +1,7 @@
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
-using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Content;
+using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Blob;
 
@@ -10,7 +11,7 @@ public sealed partial class BlobProtocol
     private async Task CopyBlob(StorageRequest request, Grant grant)
     {
         RequireEmptyBody(request);
-        var source = OpenSource(request, grant);
+        var source = await OpenSourceAsync(request, grant);
         var requested = NewBlob.FromRequest(request, BlobTypes.Block, BlobHeaders.FromStorageHeaders(request));
         var copyTags = string.Equals(request.Header("x-ms-copy-source-tag-option"), "COPY", StringComparison.OrdinalIgnoreCase);
         var synchronous = IsTrue(request, "x-ms-requires-sync");
@@ -43,7 +44,7 @@ public sealed partial class BlobProtocol
     private async Task PutBlobFromUrl(StorageRequest request, Grant grant)
     {
         RequireEmptyBody(request);
-        var source = OpenSource(request, grant);
+        var source = await OpenSourceAsync(request, grant);
         var requested = NewBlob.FromRequest(request, BlobTypes.Block, BlobHeaders.FromStorageHeaders(request));
         var copyHeaders = !string.Equals(request.Header("x-ms-copy-source-blob-properties"), "false", StringComparison.OrdinalIgnoreCase);
         // The checksum has to be known before the reply, and gaps of a page blob become real content of a block blob.
@@ -57,44 +58,39 @@ public sealed partial class BlobProtocol
                 headers.CacheControl ?? from.Headers.CacheControl, null);
         }
 
-        var saved = await CommitAsync(chunk, db =>
-        {
-            var row = SaveNew(db, OpenForCreate(db, request, grant), request, requested with
-            {
-                Length = chunk.Length, Headers = headers with { ContentMd5 = Convert.ToBase64String(chunk.Md5) }
-            });
-            db.ReplaceExtents(row.Id, chunk.Id is null ? [] : [new Extent(0, chunk.Length, chunk.Id, 0, null)]);
-            return row;
-        });
+        var blob = requested with { Length = chunk.Length, Headers = headers with { ContentMd5 = Convert.ToBase64String(chunk.Md5) } };
+        var saved = await CommitAsync(chunk, db => SaveNew(db, OpenForCreate(db, request, grant), request, blob, WholeChunk(chunk)));
         WriteCreated(request, saved);
         WriteChecksums(request, chunk);
     }
 
-    private Task AbortCopy(StorageRequest request, Grant grant)
+    private async Task AbortCopy(StorageRequest request, Grant grant)
     {
-        storage.Database.Read(db => FindForRead(db, request));
+        await storage.Database.ReadAsync(db => FindForRead(db, request));
         // Copies finish within the request that starts them.
         throw new StorageException(409, "NoPendingCopyOperation", "There is currently no pending copy operation.");
     }
 
     private BlobRow SaveCopy(WriteDb db, Target target, StorageRequest request, BlobRow from, NewBlob blob)
     {
-        var row = SaveNew(db, target, request, blob with { Length = from.Length });
-        // Copying a blob onto itself only changes its properties.
-        if (row.Id != from.Id)
+        blob = blob with { Length = from.Length };
+        if (target.Existing?.Id == from.Id)
         {
-            db.ReplaceExtents(row.Id, []);
-            db.CopyExtents(from.Id, row.Id);
+            // Copying a blob onto itself only changes its properties.
+            db.DeleteBlocks(target.Container.Id, target.Name);
+            return db.SaveBlob(NewVersion(target, request, blob));
         }
 
+        var row = SaveNew(db, target, request, blob, []);
+        db.CopyExtents(from.Id, row.Id);
         return row;
     }
 
-    private static StorageRequest OpenSource(StorageRequest request, Grant grant)
+    private static async Task<StorageRequest> OpenSourceAsync(StorageRequest request, Grant grant)
     {
         var url = request.Header("x-ms-copy-source") ?? throw StorageException.MissingHeader("x-ms-copy-source");
-        var source = request.Http.RequestServices.GetRequiredService<StorageDispatcher>()
-            .AuthorizeSource(request, grant, url, BlobOperations.GetBlob);
+        var source = await request.Http.RequestServices.GetRequiredService<StorageDispatcher>()
+            .AuthorizeSourceAsync(request, grant, url, BlobOperations.GetBlob);
         return source.Resource is null ? throw StorageException.InvalidHeader("x-ms-copy-source", url) : source;
     }
 
@@ -122,13 +118,13 @@ public sealed partial class BlobProtocol
     {
         RequireEmptyBody(request);
         var range = ByteRange.Parse("x-ms-source-range", request.Header("x-ms-source-range"));
-        return (await CopyContentAsync(request, OpenSource(request, grant), range, maxLength)).Chunk;
+        return (await CopyContentAsync(request, await OpenSourceAsync(request, grant), range, maxLength)).Chunk;
     }
 
     private async Task<(BlobRow From, NewChunk Chunk)> CopyContentAsync(StorageRequest request, StorageRequest source, ByteRange? range, long maxLength)
     {
         const string crc64Header = "x-ms-source-content-crc64";
-        var (from, content) = OpenContent(request, (db, _) =>
+        var (from, content) = await OpenContentAsync(request, (db, _) =>
         {
             var row = FindSource(db, request, source);
             return (db.GetContainer(ContainerOf(source)), row);
@@ -143,7 +139,7 @@ public sealed partial class BlobProtocol
             }
             catch
             {
-                storage.Chunks.Discard(chunk);
+                await storage.Chunks.DiscardAsync(chunk);
                 throw;
             }
         }

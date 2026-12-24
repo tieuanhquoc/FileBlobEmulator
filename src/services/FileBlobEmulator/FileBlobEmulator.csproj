@@ -8,7 +8,13 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <PackageReference Include="AWSSDK.S3" Version="4.1.100.2" />
+        <!-- Not used directly. SqlClient 8.0.0 asks for 10.0.15, which has CVE-2026-128145. Remove this with a later SqlClient. -->
+        <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+        <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
         <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+        <PackageReference Include="MySqlConnector" Version="3.0.0" />
+        <PackageReference Include="Npgsql" Version="11.0.0" />
         <PackageReference Include="Serilog.AspNetCore" Version="10.0.0" />
         <PackageReference Include="Serilog.Formatting.Compact" Version="3.0.0" />
         <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />

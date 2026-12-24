@@ -15,12 +15,14 @@ public sealed class CommitOrderTests
         var root = Path.Combine(Path.GetTempPath(), "fbe-test-" + Guid.NewGuid().ToString("N"));
         try
         {
-            await using var storage = await StorageEngine.OpenAsync(root, NullLoggerFactory.Instance);
+            var options = new StorageOptions(root, MetadataKind.Sqlite, null, null);
+            await using var storage = await StorageEngine.OpenAsync(options, NullLoggerFactory.Instance, () => { });
             for (var index = 0; index < 200; index++)
             {
                 var key = $"test-{index}";
                 await storage.Database.WriteAsync(db => db.Execute("INSERT INTO meta VALUES(?1, 'x')", key));
-                Assert.Equal("x", storage.Database.Read(db => db.Scalar<string>("SELECT value FROM meta WHERE key = ?1", key)));
+                Assert.Equal("x", await storage.Database.ReadAsync(db =>
+                    db.Scalar<string>("""SELECT value FROM meta WHERE "key" = ?1""", key)));
             }
         }
         finally

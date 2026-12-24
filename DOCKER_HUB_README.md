@@ -2,9 +2,10 @@
 
 An emulator for **Azure Blob, Queue and Table Storage** that is built to not lose data. It speaks the same protocol as Azurite and works with the Azure SDKs.
 
-- A write is confirmed only after content and metadata are on disk.
+- A write is confirmed only after content and metadata are stored, on disk or in S3 and a database server.
 - No background job looks for unused content to delete. Only blocks that were never committed expire, after 7 days, as in Azure.
-- It is meant for development and tests on one machine. Do not expose it to the internet.
+- Content can be in files or in S3, and metadata in SQLite, PostgreSQL, SQL Server or MySQL.
+- It is meant for development and tests with one server. Do not expose it to the internet.
 
 ## Quick Start
 
@@ -47,6 +48,23 @@ DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=h
 | `HTTPS_KEY_PATH` | Private key of a PEM certificate | none |
 | `HTTPS_CERT_PASSWORD` | Password of a PFX certificate | none |
 
+### Where Data Is Stored
+
+Content of blobs and everything else (names, properties, queues, tables) are stored in two places that are chosen separately. The defaults need nothing but a directory.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `CONTENT_STORE` | `disk` or `s3` | `disk` |
+| `S3_BUCKET` | Existing bucket, the server does not create one | required for `s3` |
+| `S3_PREFIX` | Beginning of all object keys. Every store needs a prefix of its own | none |
+| `S3_REGION` | Region of the bucket, `AWS_REGION` works too | required for AWS |
+| `S3_ENDPOINT` | URL of a service that is compatible with S3 | AWS |
+| `S3_PATH_STYLE` | `true` puts the bucket into the path instead of the host name | `true` with `S3_ENDPOINT`, otherwise `false` |
+| `METADATA_STORE` | `sqlite`, `postgres`, `sqlserver` or `mysql` | `sqlite` |
+| `METADATA_CONNECTION` | Connection string of the database server. It is never logged | required except for `sqlite` |
+
+Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` or the role of the machine.
+
 ## What Is Supported
 
 | Service | Supported |
@@ -68,9 +86,18 @@ DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=h
 
 Mount a volume at `/app/blob-data`. Without one, the data is gone when the container is removed. Use one container per volume.
 
+With `CONTENT_STORE=s3` and a database server the container keeps nothing itself and needs no volume. Before you use that:
+
+- **No lifecycle rule of the bucket may delete or archive objects**, except `AbortIncompleteMultipartUpload`.
+- Every store needs its own database and its own `S3_PREFIX`. Never run a copy of the database with the prefix of the original.
+- S3 together with SQLite still needs the volume. Without the SQLite file the names of all blobs are lost.
+- SQL Server needs `ALTER DATABASE <name> SET ALLOW_SNAPSHOT_ISOLATION ON` once. MariaDB is not supported.
+
+`docker exec storage dotnet FileBlobEmulator.dll verify` compares metadata and content and changes nothing. The [README on GitHub](https://github.com/tieuanhquoc/FileBlobEmulator#s3-and-database-servers) has the details.
+
 ## Upgrading from Earlier Versions
 
-The data format changed. The server does not start on a `blob-data` directory of an earlier version and leaves it untouched. Use an empty directory, and keep the old version if you still need that data.
+The data format changed. The server does not start on a `blob-data` directory of the version that stored one file per blob, and leaves it untouched. Use an empty directory, and keep the old version if you still need that data.
 
 Requests without credentials worked in earlier versions. They are refused now.
 

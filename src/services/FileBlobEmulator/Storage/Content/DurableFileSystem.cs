@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
-namespace FileBlobEmulator.Storage;
+namespace FileBlobEmulator.Storage.Content;
 
 /// <summary>File operations that are on stable storage when they return.</summary>
 internal static class DurableFileSystem

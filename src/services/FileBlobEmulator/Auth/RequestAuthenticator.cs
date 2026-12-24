@@ -20,7 +20,10 @@ public sealed record Grant(
 /// <summary>Decides whether a request may run. Anything that is not explicitly allowed is refused.</summary>
 public sealed class RequestAuthenticator(StorageAccount account)
 {
-    public Grant Authorize(StorageRequest request, Operation operation, Func<string, ResourceAccess?> loadAccess)
+    /// <param name="request">The request to check.</param>
+    /// <param name="operation">What it wants to do.</param>
+    /// <param name="loadAccess">Reads the access rules of a container, queue or table. Asked only when they matter.</param>
+    public async Task<Grant> AuthorizeAsync(StorageRequest request, Operation operation, Func<string, Task<ResourceAccess?>> loadAccess)
     {
         if (!string.Equals(request.Account, account.Name, StringComparison.Ordinal))
             throw new StorageException(404, "ResourceNotFound", $"The storage account '{request.Account}' does not exist on this server.");
@@ -31,8 +34,8 @@ public sealed class RequestAuthenticator(StorageAccount account)
         if (!string.IsNullOrEmpty(authorization))
             return FromHeader(request, operation, authorization);
         if (SasToken.IsPresent(request))
-            return SasToken.IsAccountSas(request) ? FromAccountSas(request, operation) : FromServiceSas(request, operation, loadAccess);
-        if (AllowsAnonymous(request, operation, loadAccess))
+            return SasToken.IsAccountSas(request) ? FromAccountSas(request, operation) : await FromServiceSasAsync(request, operation, loadAccess);
+        if (await AllowsAnonymousAsync(request, operation, loadAccess))
             return new Grant(Anonymous: true);
         throw new StorageException(403, "AuthorizationFailure",
             "Server failed to authenticate the request. Make sure the value of the Authorization header is formed correctly including the signature.");
@@ -75,7 +78,7 @@ public sealed class RequestAuthenticator(StorageAccount account)
         return CheckPermission(operation, operation.AccountSas, request.Query("sp"));
     }
 
-    private Grant FromServiceSas(StorageRequest request, Operation operation, Func<string, ResourceAccess?> loadAccess)
+    private async Task<Grant> FromServiceSasAsync(StorageRequest request, Operation operation, Func<string, Task<ResourceAccess?>> loadAccess)
     {
         var resource = request.Service == ServiceKind.Table ? request.Query("tn") : request.Resource;
         if (resource is null || request.Query("sv") is null)
@@ -104,7 +107,7 @@ public sealed class RequestAuthenticator(StorageAccount account)
         var (start, expiry, permission) = (request.Query("st"), request.Query("se"), request.Query("sp"));
         if (request.Query("si") is { } identifier)
         {
-            var policy = loadAccess(resource)?.Policies.FirstOrDefault(policy => policy.Id.Equals(identifier, StringComparison.Ordinal))
+            var policy = (await loadAccess(resource))?.Policies.FirstOrDefault(policy => policy.Id.Equals(identifier, StringComparison.Ordinal))
                          ?? throw new StorageException(403, "AuthorizationFailure", "The stored access policy does not exist.");
             start ??= policy.Start;
             expiry ??= policy.Expiry;
@@ -132,11 +135,12 @@ public sealed class RequestAuthenticator(StorageAccount account)
             throw PermissionMismatch();
     }
 
-    private static bool AllowsAnonymous(StorageRequest request, Operation operation, Func<string, ResourceAccess?> loadAccess)
+    private static async Task<bool> AllowsAnonymousAsync(
+        StorageRequest request, Operation operation, Func<string, Task<ResourceAccess?>> loadAccess)
     {
         if (operation.Public == PublicAccess.None || request.Resource is null)
             return false;
-        return loadAccess(request.Resource)?.PublicAccess switch
+        return (await loadAccess(request.Resource))?.PublicAccess switch
         {
             "container" => true,
             "blob" => operation.Public == PublicAccess.Blob,

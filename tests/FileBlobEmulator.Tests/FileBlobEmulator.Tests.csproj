@@ -19,6 +19,10 @@
     </ItemGroup>
 
     <ItemGroup>
+        <Content Include="Fixtures\**" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <ItemGroup>
         <Using Include="Xunit" />
         <ProjectReference Include="..\..\src\services\FileBlobEmulator\FileBlobEmulator.csproj" />
         <ProjectReference Include="..\..\src\tools\AzuriteImporter\AzuriteImporter.csproj" />

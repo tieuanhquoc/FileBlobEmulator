@@ -146,14 +146,14 @@ public sealed class ImporterTests : IAsyncLifetime
     [Fact]
     public async Task Unreadable_blobs_are_reported_and_the_rest_is_copied()
     {
-        Assert.SkipWhen(_ownSource is null, "Only possible when the files of the source are at hand.");
+        Assert.SkipWhen(_ownSource is null, "Only possible when the content of the source is at hand.");
         var from = new BlobContainerClient(_source, _name);
         await from.CreateAsync();
         await from.GetBlobClient("good").UploadAsync(new BinaryData("good"));
+        var content = _ownSource!.Content;
+        var others = await content.IdsAsync();
         await from.GetBlobClient("lost").UploadAsync(new BinaryData("lost"));
-        var damaged = Directory.EnumerateFiles(_ownSource!.DataRoot, "*", SearchOption.AllDirectories)
-            .Single(path => new FileInfo(path).Length == 4 && File.ReadAllText(path) is "lost");
-        File.Delete(damaged);
+        await content.LoseAsync((await content.IdsAsync()).Except(others, StringComparer.Ordinal).Single());
         var (exitCode, output) = await RunAsync();
         Assert.Equal(2, exitCode);
         Assert.Contains($"NOT COPIED  {_name}/lost", output, StringComparison.Ordinal);

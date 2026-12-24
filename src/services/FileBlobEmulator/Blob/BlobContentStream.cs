@@ -1,10 +1,10 @@
-using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Content;
 
 namespace FileBlobEmulator.Blob;
 
 /// <summary>
-/// Reads a range of a blob from its chunk files. Ranges without an extent are cleared pages and read as zeros.
-/// The files stay pinned until the stream is disposed, so an overwrite or delete meanwhile does not disturb it.
+/// Reads a range of a blob from its chunks. Ranges without an extent are cleared pages and read as zeros. The chunks
+/// stay pinned until the stream is disposed, so an overwrite or delete meanwhile does not disturb it.
 /// </summary>
 internal sealed class BlobContentStream(ChunkStore chunks, IReadOnlyList<Extent> extents, long offset, long length, IDisposable pin)
     : Stream
@@ -13,7 +13,7 @@ internal sealed class BlobContentStream(ChunkStore chunks, IReadOnlyList<Extent>
     private readonly long _end = offset + length;
     private long _position = offset;
     private int _index;
-    private FileStream? _file;
+    private Stream? _chunk;
 
     public override bool CanRead => true;
     public override bool CanSeek => false;
@@ -21,11 +21,11 @@ internal sealed class BlobContentStream(ChunkStore chunks, IReadOnlyList<Extent>
     public override long Length => length;
     public override long Position { get => _position - _start; set => throw new NotSupportedException(); }
 
-    /// <summary>Opens the first file, so a missing one fails the request before its status has been sent.</summary>
-    public void OpenFirst()
+    /// <summary>Opens the first chunk, so a missing one fails the request before its status has been sent.</summary>
+    public async Task OpenFirstAsync(CancellationToken cancellationToken)
     {
         if (extents.Count > 0)
-            _file = Open(extents[0]);
+            _chunk = await OpenAsync(extents[0], cancellationToken);
     }
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
@@ -35,9 +35,9 @@ internal sealed class BlobContentStream(ChunkStore chunks, IReadOnlyList<Extent>
         while (_index < extents.Count && extents[_index].End <= _position)
         {
             _index++;
-            if (_file is not null)
-                await _file.DisposeAsync();
-            _file = null;
+            if (_chunk is not null)
+                await _chunk.DisposeAsync();
+            _chunk = null;
         }
 
         var extent = _index < extents.Count ? extents[_index] : null;
@@ -49,9 +49,9 @@ internal sealed class BlobContentStream(ChunkStore chunks, IReadOnlyList<Extent>
             return zeros;
         }
 
-        _file ??= Open(extent);
+        _chunk ??= await OpenAsync(extent, cancellationToken);
         var wanted = (int)Math.Min(buffer.Length, Math.Min(extent.End, _end) - _position);
-        var read = await _file.ReadAsync(buffer[..wanted], cancellationToken);
+        var read = await _chunk.ReadAsync(buffer[..wanted], cancellationToken);
         if (read == 0)
             throw new EndOfStreamException($"Chunk {extent.ChunkId} is shorter than its metadata says.");
         _position += read;
@@ -71,17 +71,18 @@ internal sealed class BlobContentStream(ChunkStore chunks, IReadOnlyList<Extent>
     {
         if (disposing)
         {
-            _file?.Dispose();
+            _chunk?.Dispose();
             pin.Dispose();
         }
 
         base.Dispose(disposing);
     }
 
-    private FileStream Open(Extent extent)
+    /// <summary>Opens exactly the part of the chunk that this stream will read.</summary>
+    private Task<Stream> OpenAsync(Extent extent, CancellationToken cancellationToken)
     {
-        var file = chunks.OpenRead(extent.ChunkId);
-        file.Position = extent.ChunkOffset + Math.Max(0, _position - extent.Offset);
-        return file;
+        var from = Math.Max(_position, extent.Offset);
+        var to = Math.Min(extent.End, _end);
+        return chunks.OpenReadAsync(extent.ChunkId, extent.ChunkOffset + from - extent.Offset, to - from, cancellationToken);
     }
 }

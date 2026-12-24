@@ -1,7 +1,8 @@
 using System.Xml.Linq;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
-using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Content;
+using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Blob;
 
@@ -31,13 +32,30 @@ public sealed partial class BlobProtocol
         return new Target(container, name, existing, lease);
     }
 
-    /// <summary>Creates the blob or replaces the existing one. Its content follows in a separate step.</summary>
-    private BlobRow SaveNew(WriteDb db, Target target, StorageRequest request, NewBlob blob)
+    /// <summary>Creates the blob, or replaces the existing one and its content.</summary>
+    private BlobRow SaveNew(WriteDb db, Target target, StorageRequest request, NewBlob blob, IReadOnlyList<Extent> content)
     {
         // Uncommitted blocks belong to the version that is being replaced.
         db.DeleteBlocks(target.Container.Id, target.Name);
-        return db.SaveBlob(NewVersion(target, request, blob));
+        var row = db.SaveBlob(NewVersion(target, request, blob));
+        SetContent(db, target, row, content);
+        return row;
     }
+
+    private static void SetContent(WriteDb db, Target target, BlobRow row, IReadOnlyList<Extent> content)
+    {
+        if (target.Existing is not null)
+        {
+            db.ReplaceExtents(row.Id, content);
+            return;
+        }
+
+        // Asking for old content of a blob that was just created would only cost a round trip.
+        foreach (var extent in content)
+            db.AddExtent(row.Id, extent);
+    }
+
+    private static IReadOnlyList<Extent> WholeChunk(NewChunk chunk) => chunk.Id is null ? [] : [new Extent(0, chunk.Length, chunk.Id, 0, null)];
 
     private sealed record NewBlob(
         string Type, long Length, BlobHeaders Headers, Dictionary<string, string> Metadata, Dictionary<string, string> Tags, BlobState State)
@@ -51,13 +69,8 @@ public sealed partial class BlobProtocol
         var template = NewBlob.FromRequest(request, BlobTypes.Block, BlobHeaders.FromUpload(request));
         var chunk = await ReceiveAsync(request, MaxPutBlob, BodyChecksums.Md5Header, "x-ms-blob-content-md5");
         var md5 = Convert.ToBase64String(chunk.Md5);
-        var saved = await CommitAsync(chunk, db =>
-        {
-            var target = OpenForCreate(db, request, grant);
-            var row = SaveNew(db, target, request, template with { Length = chunk.Length, Headers = template.Headers with { ContentMd5 = md5 } });
-            db.ReplaceExtents(row.Id, chunk.Id is null ? [] : [new Extent(0, chunk.Length, chunk.Id, 0, null)]);
-            return row;
-        });
+        var blob = template with { Length = chunk.Length, Headers = template.Headers with { ContentMd5 = md5 } };
+        var saved = await CommitAsync(chunk, db => SaveNew(db, OpenForCreate(db, request, grant), request, blob, WholeChunk(chunk)));
         WriteCreated(request, saved);
         WriteChecksums(request, chunk);
     }
@@ -80,12 +93,7 @@ public sealed partial class BlobProtocol
     }
 
     private async Task CreateEmptyAsync(StorageRequest request, Grant grant, NewBlob template) =>
-        WriteCreated(request, await storage.Database.WriteAsync(db =>
-        {
-            var row = SaveNew(db, OpenForCreate(db, request, grant), request, template);
-            db.ReplaceExtents(row.Id, []);
-            return row;
-        }));
+        WriteCreated(request, await storage.Database.WriteAsync(db => SaveNew(db, OpenForCreate(db, request, grant), request, template, [])));
 
     private async Task StageBlock(StorageRequest request, Grant grant)
     {
@@ -105,7 +113,7 @@ public sealed partial class BlobProtocol
                 throw new StorageException(400, "InvalidBlobOrBlock", "The specified blob or block content is invalid. All block ids of a blob need the same length.");
             if (db.BlockCount(container.Id, name) >= MaxStagedBlocks)
                 throw new StorageException(409, "BlockCountExceedsLimit", "The uncommitted block count cannot exceed the maximum limit of 100,000 blocks.");
-            db.StageBlock(container.Id, name, new StagedBlock(id, chunk.Length, chunk.Id!), request.Now);
+            db.StageBlock(container.Id, name, new StagedBlock(id, chunk.Length, chunk.Id!), storage.NextTick(), request.Now);
             return true;
         });
         request.Http.Response.StatusCode = 201;
@@ -130,7 +138,7 @@ public sealed partial class BlobProtocol
                 target.Existing is null ? [] : db.Extents(target.Existing.Id), db.Blocks(target.Container.Id, target.Name));
             // Deleting the staged blocks releases their chunks, so the new references have to exist first.
             var row = db.SaveBlob(NewVersion(target, request, template with { Length = extents.Sum(extent => extent.Length) }));
-            db.ReplaceExtents(row.Id, extents);
+            SetContent(db, target, row, extents);
             db.DeleteBlocks(target.Container.Id, target.Name);
             return row;
         });

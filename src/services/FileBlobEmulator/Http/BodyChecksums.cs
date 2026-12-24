@@ -1,4 +1,4 @@
-using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Content;
 
 namespace FileBlobEmulator.Http;
 

@@ -1,36 +1,35 @@
-namespace FileBlobEmulator.Storage;
-
-public sealed record RecoveryReport(int Quarantined, int Restored, IReadOnlyList<string> MissingChunks);
+namespace FileBlobEmulator.Storage.Content;
 
 /// <summary>
 /// Runs once at startup, before the first request. Files without metadata come from writes that were never
-/// acknowledged. They are moved to quarantine, never deleted, so a wrong or old metadata.db cannot destroy content.
+/// acknowledged. They are moved to quarantine, never deleted, so a wrong or old database cannot destroy content.
 /// </summary>
 internal static class StorageRecovery
 {
-    public static RecoveryReport Run(DataDirectory directory, MetadataDatabase database, ILogger logger)
+    public static RecoveryReport Run(DataDirectory directory, KnownChunks known, ILogger logger)
     {
-        var expected = database.Read(db => db.Query("SELECT id FROM chunks", row => row.GetString(0)))
-            .ToHashSet(StringComparer.Ordinal);
         var quarantined = 0;
         foreach (var file in Directory.EnumerateFiles(directory.Incoming).ToList())
             quarantined += MoveToQuarantine(directory, file);
 
+        var unseen = known.InUse;
         foreach (var file in Directory.EnumerateFiles(directory.Chunks, "*", SearchOption.AllDirectories).ToList())
         {
-            if (!expected.Remove(Path.GetFileName(file)))
+            var id = Path.GetFileName(file);
+            // Released chunks are about to be deleted, their last reference is gone for certain.
+            if (!unseen.Remove(id) && !known.Released.Contains(id))
                 quarantined += MoveToQuarantine(directory, file);
         }
 
-        // What is left in the set has metadata but no file. An earlier start with an older metadata.db may have moved it.
+        // What is left in the set has metadata but no file. An earlier start with an older database may have moved it.
         var restored = 0;
         var missing = new List<string>();
-        foreach (var id in expected)
+        foreach (var id in unseen)
         {
             var candidate = Path.Combine(directory.Quarantine, id);
             if (File.Exists(candidate))
             {
-                DurableFileSystem.Move(candidate, Path.Combine(directory.Chunks, id[..2], id));
+                DurableFileSystem.Move(candidate, directory.PathOf(id));
                 restored++;
             }
             else

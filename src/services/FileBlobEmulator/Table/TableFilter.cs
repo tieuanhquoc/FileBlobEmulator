@@ -65,7 +65,7 @@ internal sealed class TableFilter
         };
 
         static string? Pick(string? left, string? right, int sign) =>
-            left is null ? right : right is null || Storage.Utf8Order.Instance.Compare(left, right) * sign >= 0 ? left : right;
+            left is null ? right : right is null || Storage.Metadata.Utf8Order.Instance.Compare(left, right) * sign >= 0 ? left : right;
     }
 
     private Node ParseOr()

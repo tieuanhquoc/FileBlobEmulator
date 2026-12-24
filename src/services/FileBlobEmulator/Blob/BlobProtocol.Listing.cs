@@ -4,7 +4,7 @@ using System.Xml;
 using System.Xml.Linq;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
-using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Metadata;
 using static FileBlobEmulator.Http.ProtocolParts;
 
 namespace FileBlobEmulator.Blob;
@@ -13,9 +13,6 @@ namespace FileBlobEmulator.Blob;
 public sealed partial class BlobProtocol
 {
     private const int DelimiterPage = 100;
-
-    /// <summary>Position after the last returned entry. A prefix entry continues after everything below it.</summary>
-    private sealed record ListMarker(string Name, string Snapshot);
 
     private async Task ListBlobs(StorageRequest request, Grant grant)
     {
@@ -28,7 +25,7 @@ public sealed partial class BlobProtocol
         if (showOnly is not null)
             throw StorageException.NotImplemented("The showonly parameter");
 
-        var (container, items, next) = storage.Database.Read(db =>
+        var (container, items, next) = await storage.Database.ReadAsync(db =>
         {
             var row = db.GetContainer(request.Resource);
             var (found, marker) = Collect(db, row.Id, prefix, delimiter, request.Query("startFrom"), DecodeMarker(markerText),
@@ -53,28 +50,22 @@ public sealed partial class BlobProtocol
     }
 
     private static (List<object> Items, string Next) Collect(Db db, long containerId, string prefix, string delimiter, string? startFrom,
-        ListMarker? marker, bool snapshots, bool uncommitted, int limit)
+        ListPosition? marker, bool snapshots, bool uncommitted, int limit)
     {
         var items = new List<object>();
-        // Lower bound of the next query. Snapshot "" sorts before every real value, so it includes the name itself.
-        var position = marker ?? new ListMarker(string.CompareOrdinal(startFrom, prefix) > 0 ? startFrom! : prefix, "");
-        ListMarker? last = null;
+        // The position after the last entry. After a prefix entry it lies behind everything below that prefix.
+        var position = marker ?? new ListPosition(string.CompareOrdinal(startFrom, prefix) > 0 ? startFrom! : prefix, "");
+        // With a delimiter most rows may belong to one group, so a full page per group would be wasted.
+        var pageSize = Math.Min(limit + 1, delimiter.Length == 0 ? KeyOrder.PageSize : DelimiterPage);
         while (true)
         {
             string? group = null;
-            var full = false;
-            // With a delimiter most rows may belong to one group, so a full page per group would be wasted.
-            var page = delimiter.Length == 0 ? limit - items.Count + 1 : Math.Min(limit - items.Count + 1, DelimiterPage);
-            var candidates = Candidates(db, containerId, position, snapshots, uncommitted, page);
-            foreach (var blob in candidates)
+            foreach (var blob in db.BlobsAfter(containerId, position, snapshots, uncommitted, pageSize))
             {
                 if (!blob.Name.StartsWith(prefix, StringComparison.Ordinal))
                     return (items, "");
                 if (items.Count == limit)
-                {
-                    full = true;
-                    break;
-                }
+                    return (items, EncodeMarker(position));
 
                 var end = delimiter.Length == 0 ? -1 : blob.Name.IndexOf(delimiter, prefix.Length, StringComparison.Ordinal);
                 if (end >= 0)
@@ -82,45 +73,18 @@ public sealed partial class BlobProtocol
                     group = blob.Name[..(end + delimiter.Length)];
                     items.Add(group);
                     // Skip the rest of the group with one seek instead of reading every blob in it.
-                    last = new ListMarker(After(group), "");
+                    position = new ListPosition(After(group), "");
                     break;
                 }
 
                 items.Add(blob);
-                last = new ListMarker(blob.Name, blob.Snapshot);
+                position = new ListPosition(blob.Name, blob.Snapshot);
             }
 
-            if (full)
-                return (items, EncodeMarker(last!));
-            if (group is null && candidates.Count < page)
+            if (group is null)
                 return (items, "");
-            position = last!;
         }
     }
-
-    /// <summary>Entries after a position in listing order, with uncommitted blobs merged in when asked for.</summary>
-    private static List<BlobRow> Candidates(Db db, long containerId, ListMarker after, bool snapshots, bool uncommitted, int count)
-    {
-        var rows = db.Query(
-            $"""
-             SELECT {BlobRow.Columns} FROM blobs WHERE container_id = ?1 AND (name, snapshot) > (?2, ?3) AND (?4 OR snapshot = '~')
-             ORDER BY name, snapshot LIMIT ?5
-             """, BlobRow.Map, containerId, after.Name, after.Snapshot, snapshots, count);
-        if (!uncommitted)
-            return rows;
-
-        var staged = db.Query(
-            """
-            SELECT DISTINCT blob_name FROM blocks WHERE container_id = ?1 AND (blob_name > ?2 OR (blob_name = ?2 AND ?3 < '~'))
-              AND NOT EXISTS (SELECT 1 FROM blobs WHERE blobs.container_id = blocks.container_id AND name = blob_name AND snapshot = '~')
-            ORDER BY blob_name LIMIT ?4
-            """, row => UncommittedBlob(containerId, row.GetString(0)), containerId, after.Name, after.Snapshot, count);
-        return rows.Concat(staged).OrderBy(row => row.Name, Utf8Order.Instance).ThenBy(row => row.Snapshot, StringComparer.Ordinal)
-            .Take(count).ToList();
-    }
-
-    private static BlobRow UncommittedBlob(long containerId, string name) => new(0, containerId, name, Schema.BaseBlob, BlobTypes.Block, 0,
-        "", DateTimeOffset.MinValue, DateTimeOffset.MinValue, new BlobHeaders(null, null, null, null, null, null), [], [], new BlobState(), null);
 
     /// <summary>The smallest text that sorts after every name starting with the group.</summary>
     private static string After(string group) => group + char.ConvertFromUtf32(0x10FFFF);
@@ -185,15 +149,15 @@ public sealed partial class BlobProtocol
         }
     }
 
-    private static string EncodeMarker(ListMarker marker) => Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(marker));
+    private static string EncodeMarker(ListPosition marker) => Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(marker));
 
-    private static ListMarker? DecodeMarker(string? text)
+    private static ListPosition? DecodeMarker(string? text)
     {
         if (text is null)
             return null;
         try
         {
-            return JsonSerializer.Deserialize<ListMarker>(Convert.FromBase64String(text));
+            return JsonSerializer.Deserialize<ListPosition>(Convert.FromBase64String(text));
         }
         catch (Exception ex) when (ex is FormatException or JsonException)
         {

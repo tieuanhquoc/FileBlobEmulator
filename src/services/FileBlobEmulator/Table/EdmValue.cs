@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using FileBlobEmulator.Http;
-using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Table;
 

@@ -1,13 +1,23 @@
+using System.Diagnostics;
+using FileBlobEmulator.Storage.Content;
+using FileBlobEmulator.Storage.Metadata;
+
 namespace FileBlobEmulator.Storage;
 
-/// <summary>Opens the data directory, checks that its parts belong together, and settles interrupted writes.</summary>
+/// <summary>Opens the metadata and the content, checks that they belong together, and settles interrupted writes.</summary>
 public sealed class StorageEngine : IAsyncDisposable
 {
-    private readonly DataDirectory _directory;
-    private long _lastTick;
+    // Containers that start together often have to wait for the database.
+    private static readonly TimeSpan ConnectTime = TimeSpan.FromSeconds(30);
 
-    private StorageEngine(DataDirectory directory, MetadataDatabase database, ChunkStore chunks)
+    private readonly StoreClock _clock;
+    private readonly IContentStore _content;
+    private readonly DataDirectory? _directory;
+
+    private StorageEngine(StoreClock clock, MetadataDatabase database, ChunkStore chunks, IContentStore content, DataDirectory? directory)
     {
+        _clock = clock;
+        _content = content;
         _directory = directory;
         Database = database;
         Chunks = chunks;
@@ -16,93 +26,122 @@ public sealed class StorageEngine : IAsyncDisposable
     public MetadataDatabase Database { get; }
     public ChunkStore Chunks { get; }
 
-    /// <summary>What the last start found. Shown in the log and used by tests.</summary>
-    public RecoveryReport Recovery { get; private set; } = new(0, 0, []);
-
-    public static async Task<StorageEngine> OpenAsync(string root, ILoggerFactory loggers)
+    /// <param name="options">Where metadata and content are.</param>
+    /// <param name="loggers">Creates the loggers of all parts.</param>
+    /// <param name="lost">Called when another server has taken over the store and this one has to stop.</param>
+    public static async Task<StorageEngine> OpenAsync(StorageOptions options, ILoggerFactory loggers, Action lost)
     {
         var logger = loggers.CreateLogger<StorageEngine>();
-        var directory = DataDirectory.Open(root);
+        var directory = options.UsesDataDirectory ? DataDirectory.Open(options.DataRoot) : null;
+        IContentStore? content = null;
         MetadataDatabase? database = null;
         try
         {
-            var isNew = directory.IsNew();
-            if (!isNew && !File.Exists(directory.DatabasePath))
-                throw new DataDirectoryException(
-                    $"'{directory.Root}' has store.id but no metadata.db. Restore metadata.db. Nothing was changed.");
+            var dialect = options.CreateDialect(directory);
+            content = options.CreateContentStore(directory, loggers);
+            logger.LogInformation("Opening the metadata in {Metadata} and the content in {Content}", dialect.Description, content.Description);
+            var state = await WaitForAsync(() => Task.FromResult(dialect.Inspect()), logger);
+            var opened = content;
+            var contentId = await WaitForAsync(opened.ReadStoreIdAsync, logger);
+            CheckIdentity(state, dialect, content, contentId, await opened.HasContentAsync());
 
-            directory.CreateFolders();
-            var chunks = new ChunkStore(directory, loggers.CreateLogger<ChunkStore>());
-            database = new MetadataDatabase(directory.DatabasePath, chunks);
-            await CheckIdentityAsync(directory, database);
-            var engine = new StorageEngine(directory, database, chunks);
-            engine.Recovery = StorageRecovery.Run(directory, database, logger);
-            return engine;
+            // Nothing was changed up to here.
+            dialect.PrepareSchema(state.Version);
+            var clock = new StoreClock();
+            database = new MetadataDatabase(dialect, clock, loggers.CreateLogger<MetadataDatabase>(), lost);
+            await content.PrepareAsync(await GetStoreIdAsync(database));
+            var metadata = database;
+            await content.RecoverAsync(() => LoadKnownChunksAsync(metadata));
+            return new StorageEngine(clock, database, new ChunkStore(content, database, loggers.CreateLogger<ChunkStore>()), content, directory);
         }
         catch
         {
             if (database is not null)
                 await database.DisposeAsync();
-            directory.Dispose();
+            if (content is not null)
+                await content.DisposeAsync();
+            directory?.Dispose();
             throw;
         }
     }
 
     public string NextETag() => $"\"0x{NextTick():X}\"";
 
-    /// <summary>The current time in ticks. Values never repeat, even when two changes happen in the same tick.</summary>
-    public long NextTick()
-    {
-        long previous, next;
-        do
-        {
-            previous = Interlocked.Read(ref _lastTick);
-            next = Math.Max(previous + 1, DateTime.UtcNow.Ticks);
-        } while (Interlocked.CompareExchange(ref _lastTick, next, previous) != previous);
-
-        return next;
-    }
+    /// <inheritdoc cref="StoreClock.NextTick"/>
+    public long NextTick() => _clock.NextTick();
 
     public async ValueTask DisposeAsync()
     {
+        // Deleting released content needs the database, so it ends first.
+        await Chunks.DisposeAsync();
         await Database.DisposeAsync();
-        _directory.Dispose();
+        await _content.DisposeAsync();
+        _directory?.Dispose();
     }
 
-    private static async Task CheckIdentityAsync(DataDirectory directory, MetadataDatabase database)
+    /// <summary>First contact with a database or a content store, which may still be starting.</summary>
+    private static async Task<T> WaitForAsync<T>(Func<Task<T>> contact, ILogger logger)
     {
-        var databaseId = database.Read(db => db.Scalar<string>("SELECT value FROM meta WHERE key = 'store_id'"));
-        var directoryId = File.Exists(directory.StoreIdPath) ? (await File.ReadAllTextAsync(directory.StoreIdPath)).Trim() : null;
-        var hasChunks = Directory.EnumerateFiles(directory.Chunks, "*", SearchOption.AllDirectories).Any();
-
-        if (databaseId is null)
+        for (var watch = Stopwatch.StartNew(); ; await Task.Delay(TimeSpan.FromSeconds(1)))
         {
-            if (directoryId is not null || hasChunks)
-                throw new DataDirectoryException(
-                    $"'{directory.Root}' contains data but metadata.db is new or empty. Restore the metadata.db that belongs to it. Nothing was changed.");
-            databaseId = Guid.NewGuid().ToString("N");
-            await database.WriteAsync(db =>
+            try
             {
-                db.Execute("INSERT INTO meta VALUES('store_id', ?1)", databaseId);
-                db.Execute("INSERT INTO meta VALUES('schema_version', ?1)", Schema.Version.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            });
+                return await contact();
+            }
+            catch (StorageUnavailableException ex) when (watch.Elapsed < ConnectTime)
+            {
+                logger.LogWarning("{Message} Trying again", ex.Message);
+            }
+            catch (StorageUnavailableException ex)
+            {
+                throw new StoreException(ex.Message, ex);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The metadata and the content carry the same id. A pair that does not match would make every blob look lost, or
+    /// make content in use look like leftovers.
+    /// </summary>
+    private static void CheckIdentity(DatabaseState state, SqlDialect dialect, IContentStore content, string? contentId, bool hasContent)
+    {
+        if (state.StoreId is null)
+        {
+            if (contentId is not null || hasContent)
+                throw new StoreException(
+                    $"{content.Description} contains data, but the metadata in {dialect.Description} is new or empty. Restore the metadata that belongs to it. Nothing was changed.");
+            return;
         }
 
-        if (directoryId is null)
+        if (contentId is null)
         {
             // A start that was interrupted between the two steps leaves a store without content.
-            if (hasChunks || database.Read(db => db.Scalar<long>("SELECT COUNT(*) FROM chunks")) > 0)
-                throw new DataDirectoryException($"'{directory.Root}' contains data but store.id is missing. Restore store.id. Nothing was changed.");
-            DurableFileSystem.CreateText(directory.StoreIdPath, databaseId);
-        }
-        else if (!string.Equals(directoryId, databaseId, StringComparison.Ordinal))
-        {
-            throw new DataDirectoryException(
-                $"metadata.db and the files in '{directory.Root}' belong to different stores. Restore a matching pair. Nothing was changed.");
+            if (hasContent || state.HasChunks)
+                throw new StoreException(
+                    $"{content.Description} has no store.id, but the metadata in {dialect.Description} belongs to a store with content. Restore store.id, or point to the right content. Nothing was changed.");
+            return;
         }
 
-        var version = database.Read(db => db.Scalar<string>("SELECT value FROM meta WHERE key = 'schema_version'"));
-        if (!string.Equals(version, Schema.Version.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal))
-            throw new DataDirectoryException($"'{directory.Root}' uses schema version {version}, this server supports {Schema.Version}.");
+        if (!string.Equals(contentId, state.StoreId, StringComparison.Ordinal))
+            throw new StoreException(
+                $"The metadata in {dialect.Description} and the content in {content.Description} belong to different stores. Restore a matching pair. Nothing was changed.");
+    }
+
+    private static async Task<string> GetStoreIdAsync(MetadataDatabase database)
+    {
+        var id = await database.ReadAsync(db => db.Scalar<string>("""SELECT value FROM meta WHERE "key" = 'store_id'"""));
+        if (id is not null)
+            return id;
+        id = Guid.NewGuid().ToString("N");
+        await database.WriteAsync(db => db.Execute("INSERT INTO meta VALUES('store_id', ?1)", id));
+        return id;
+    }
+
+    private static async Task<KnownChunks> LoadKnownChunksAsync(MetadataDatabase database)
+    {
+        var (used, released) = await database.ReadAsync(db => (
+            db.Query("SELECT id FROM chunks", row => row.GetString(0)),
+            db.Query("SELECT chunk_id FROM pending_deletes", row => row.GetString(0))));
+        return new KnownChunks(used.ToHashSet(StringComparer.Ordinal), released.ToHashSet(StringComparer.Ordinal));
     }
 }

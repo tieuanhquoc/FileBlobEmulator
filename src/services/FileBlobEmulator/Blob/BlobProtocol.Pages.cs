@@ -2,6 +2,8 @@ using System.Xml.Linq;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
 using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Content;
+using FileBlobEmulator.Storage.Metadata;
 using static FileBlobEmulator.Http.ProtocolParts;
 
 namespace FileBlobEmulator.Blob;
@@ -60,7 +62,7 @@ public sealed partial class BlobProtocol
         var previous = request.Query("prevsnapshot");
         var limit = MaxResults(request);
         var marker = request.LongQuery("marker") ?? 0;
-        var (blob, ranges) = storage.Database.Read(db =>
+        var (blob, ranges) = await storage.Database.ReadAsync(db =>
         {
             var (container, row) = FindForRead(db, request);
             row.Require(BlobTypes.Page);

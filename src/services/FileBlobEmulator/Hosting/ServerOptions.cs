@@ -3,6 +3,8 @@ using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
+using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Content;
 
 namespace FileBlobEmulator.Hosting;
 
@@ -11,7 +13,7 @@ public sealed class ConfigurationException(string message) : Exception(message);
 
 /// <summary>Settings from environment variables. README.md lists them.</summary>
 public sealed record ServerOptions(
-    StorageAccount Account, string DataRoot, IPAddress ListenAddress, IReadOnlyDictionary<int, ServiceKind> Ports, X509Certificate2? Certificate)
+    StorageAccount Account, StorageOptions Storage, IPAddress ListenAddress, IReadOnlyDictionary<int, ServiceKind> Ports, X509Certificate2? Certificate)
 {
     // Ports of the emulator connection string that Azure tools use by default.
     private const string DefaultBlobPort = "10000";
@@ -33,9 +35,58 @@ public sealed record ServerOptions(
         var address = Value("LISTEN_ADDRESS") ?? "127.0.0.1";
         return new ServerOptions(
             new StorageAccount(Value("BLOB_ACCOUNT_NAME") ?? throw Missing("BLOB_ACCOUNT_NAME"), keys),
-            Path.GetFullPath(Value("BLOB_ROOT") ?? "blob-data"),
+            ReadStorage(),
             IPAddress.TryParse(address, out var parsed) ? parsed : throw new ConfigurationException($"LISTEN_ADDRESS '{address}' is not an IP address."),
             ports, LoadCertificate());
+    }
+
+    private static StorageOptions ReadStorage()
+    {
+        var name = Value("METADATA_STORE") ?? "sqlite";
+        MetadataKind kind = name.ToLowerInvariant() switch
+        {
+            "sqlite" => MetadataKind.Sqlite,
+            "postgres" => MetadataKind.Postgres,
+            "sqlserver" => MetadataKind.SqlServer,
+            "mysql" => MetadataKind.MySql,
+            _ => throw new ConfigurationException($"METADATA_STORE '{name}' is not known. Use sqlite, postgres, sqlserver or mysql.")
+        };
+        var connection = Value("METADATA_CONNECTION");
+        if (kind != MetadataKind.Sqlite && connection is null)
+            throw Missing("METADATA_CONNECTION");
+        // Otherwise someone who forgot METADATA_STORE would find their data in a local file.
+        if (kind == MetadataKind.Sqlite && connection is not null)
+            throw new ConfigurationException("METADATA_CONNECTION is set, but METADATA_STORE is sqlite, which does not use it.");
+        return new StorageOptions(Path.GetFullPath(Value("BLOB_ROOT") ?? "blob-data"), kind, connection, ReadS3());
+    }
+
+    private static S3Options? ReadS3()
+    {
+        var name = Value("CONTENT_STORE") ?? "disk";
+        var bucket = Value("S3_BUCKET");
+        switch (name.ToLowerInvariant())
+        {
+            case "disk":
+                // Otherwise someone who forgot CONTENT_STORE would find their data in local files.
+                return bucket is null ? null : throw new ConfigurationException("S3_BUCKET is set, but CONTENT_STORE is disk, which does not use it.");
+            case "s3":
+                break;
+            default:
+                throw new ConfigurationException($"CONTENT_STORE '{name}' is not known. Use disk or s3.");
+        }
+
+        var region = Value("S3_REGION") ?? Value("AWS_REGION");
+        Uri? endpoint = null;
+        if (Value("S3_ENDPOINT") is { } address && (!Uri.TryCreate(address, UriKind.Absolute, out endpoint) || endpoint.Scheme is not ("http" or "https")))
+            throw new ConfigurationException($"S3_ENDPOINT '{address}' is not a URL like https://s3.example.com.");
+        if (endpoint is null && region is null)
+            throw new ConfigurationException("S3_REGION is required for AWS. Set S3_ENDPOINT for another service.");
+        // Most compatible services run under one host name, AWS wants the bucket in it.
+        var pathStyle = endpoint is not null;
+        if (Value("S3_PATH_STYLE") is { } text && !bool.TryParse(text, out pathStyle))
+            throw new ConfigurationException($"S3_PATH_STYLE '{text}' is neither true nor false.");
+        var prefix = (Value("S3_PREFIX") ?? "").Trim('/');
+        return new S3Options(bucket ?? throw Missing("S3_BUCKET"), prefix.Length > 0 ? prefix + "/" : "", region, endpoint, pathStyle);
     }
 
     private static void AddPorts(Dictionary<int, ServiceKind> ports, string name, string fallback, ServiceKind kind)

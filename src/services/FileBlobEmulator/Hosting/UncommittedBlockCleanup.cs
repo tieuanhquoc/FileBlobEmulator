@@ -24,8 +24,9 @@ internal sealed class UncommittedBlockCleanup(StorageEngine storage, ILogger<Unc
                 if (blobs > 0)
                     logger.LogInformation("Removed expired uncommitted blocks of {Count} blobs", blobs);
             }
-            catch (CommitFailedException ex)
+            catch (Exception ex)
             {
+                // An exception that leaves a background service stops the whole server.
                 logger.LogError(ex, "Removing expired uncommitted blocks failed, the next run tries again");
             }
         } while (await timer.WaitForNextTickAsync(stoppingToken));

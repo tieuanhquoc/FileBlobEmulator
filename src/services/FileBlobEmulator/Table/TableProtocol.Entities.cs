@@ -1,7 +1,7 @@
 using System.Text.Json;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
-using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Table;
 
@@ -40,19 +40,14 @@ public sealed partial class TableProtocol
             : (filter.StartPartition ?? "", filter.StartRow ?? "");
         // The filter bounds are only a shortcut, so they use the same rules as the range of a SAS.
         var bounds = new KeyRange(null, null, filter.EndPartition, filter.EndRow);
-        var (table, found) = storage.Database.Read(db =>
+        var (table, found) = await storage.Database.ReadAsync(db =>
         {
             var row = db.GetTable(tableName);
-            var rows = new List<EntityRow>();
-            db.ScanEntities(row.Id, start, startRow, entity =>
-            {
-                if (bounds.IsPast(entity.PartitionKey, entity.RowKey) || grant.Range?.IsPast(entity.PartitionKey, entity.RowKey) == true)
-                    return false;
-                if (grant.Range?.Contains(entity.PartitionKey, entity.RowKey) != false && filter.Matches(entity.Find))
-                    rows.Add(entity);
-                return rows.Count <= limit;
-            });
-            return (row, rows);
+            var rows = db.EntitiesFrom(row.Id, start, startRow, Math.Min(limit + 1, KeyOrder.PageSize))
+                .TakeWhile(entity => !bounds.IsPast(entity.PartitionKey, entity.RowKey) &&
+                                     grant.Range?.IsPast(entity.PartitionKey, entity.RowKey) != true)
+                .Where(entity => grant.Range?.Contains(entity.PartitionKey, entity.RowKey) != false && filter.Matches(entity.Find));
+            return (row, rows.Take(limit + 1).ToList());
         });
 
         if (found.Count > limit)
@@ -81,7 +76,7 @@ public sealed partial class TableProtocol
     {
         CheckRange(grant, target.PartitionKey!, target.RowKey!);
         var select = request.Query("$select")?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        var (table, entity) = storage.Database.Read(db =>
+        var (table, entity) = await storage.Database.ReadAsync(db =>
         {
             var row = db.GetTable(target.Table);
             return (row, db.GetEntity(row.Id, target.PartitionKey!, target.RowKey!));
@@ -212,7 +207,7 @@ public sealed partial class TableProtocol
         }
 
         var saved = new EntityRow(change.PartitionKey, change.RowKey, storage.NextTick(), merged);
-        db.SaveEntity(table.Id, saved);
+        db.SaveEntity(table.Id, saved, existing is not null);
         return saved;
     }
 

@@ -23,22 +23,27 @@ try
 {
     var options = ServerOptions.FromEnvironment();
     using var loggers = new Serilog.Extensions.Logging.SerilogLoggerFactory(Log.Logger);
+    if (args is ["verify"])
+        return await StoreVerification.RunAsync(options.Storage, loggers) ? 0 : 1;
+
     // Opened before the server listens, so a problem with the data stops the start instead of failing requests.
-    var storage = await StorageEngine.OpenAsync(options.DataRoot, loggers);
+    using var replaced = new CancellationTokenSource();
+    var storage = await StorageEngine.OpenAsync(options.Storage, loggers, replaced.Cancel);
     await using (storage.ConfigureAwait(false))
     {
         var app = Build(args, options, storage);
         await using (app.ConfigureAwait(false))
         {
-            Log.Information("Account {Account}, data in {DataRoot}, {Scheme} on {Address}, ports {Ports}", options.Account.Name,
-                options.DataRoot, options.Certificate is null ? "http" : "https", options.ListenAddress, options.Ports);
-            await app.RunAsync();
+            Log.Information("Account {Account}, {Storage}, {Scheme} on {Address}, ports {Ports}", options.Account.Name,
+                options.Storage.ToString(), options.Certificate is null ? "http" : "https", options.ListenAddress, options.Ports);
+            await app.RunAsync(replaced.Token);
         }
     }
 
-    return 0;
+    // Stopping because another server has taken over the store is a failure for whoever watches this process.
+    return replaced.IsCancellationRequested ? 1 : 0;
 }
-catch (Exception ex) when (ex is ConfigurationException or DataDirectoryException)
+catch (Exception ex) when (ex is ConfigurationException or StoreException or StorageUnavailableException)
 {
     // The message says what to do, a stack trace would only hide it.
     Log.Fatal("{Message}", ex.Message);
@@ -93,8 +98,16 @@ static WebApplication Build(string[] args, ServerOptions options, StorageEngine 
         // Account names cannot collide with this, because a request for an account alone is never a plain GET.
         if (HttpMethods.IsGet(http.Request.Method) && http.Request.Path.Equals("/health", StringComparison.Ordinal))
         {
-            storage.Database.Read(db => db.Scalar<string>("SELECT value FROM meta WHERE key = 'store_id'"));
-            await http.Response.WriteAsync("ok", http.RequestAborted);
+            try
+            {
+                await storage.Database.ReadAsync(db => db.Scalar<string>("""SELECT value FROM meta WHERE "key" = 'store_id'"""));
+                await http.Response.WriteAsync("ok", http.RequestAborted);
+            }
+            catch (StorageUnavailableException)
+            {
+                http.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            }
+
             return;
         }
 

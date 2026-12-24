@@ -2,7 +2,6 @@ using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
 using FileBlobEmulator.Tests.Support;
-using Microsoft.Data.Sqlite;
 
 namespace FileBlobEmulator.Tests.Storage;
 
@@ -49,12 +48,16 @@ public sealed class UncommittedBlockTests
 
     private static void AgeAllBlocksExcept(EmulatorProcess server, string blockId)
     {
-        using var connection = new SqliteConnection($"Data Source={Path.Combine(server.DataRoot, "metadata.db")};Pooling=False");
-        connection.Open();
+        using var connection = server.Database.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE blocks SET created = created - $age WHERE block_id <> $id";
-        command.Parameters.AddWithValue("$age", TimeSpan.FromDays(8).Ticks);
-        command.Parameters.AddWithValue("$id", blockId);
+        command.CommandText = "UPDATE blocks SET created = created - @age WHERE block_id <> @id";
+        foreach (var (name, value) in new[] { ("@age", TimeSpan.FromDays(8).Ticks), ("@id", TestDatabase.Key(blockId)) })
+        {
+            var parameter = command.CreateParameter();
+            (parameter.ParameterName, parameter.Value) = (name, value);
+            command.Parameters.Add(parameter);
+        }
+
         Assert.Equal(4, command.ExecuteNonQuery());
     }
 

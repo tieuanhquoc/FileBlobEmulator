@@ -1,6 +1,6 @@
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
-using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Blob;
 
@@ -78,7 +78,7 @@ public sealed partial class BlobProtocol
 
     private async Task GetBlobTags(StorageRequest request, Grant grant)
     {
-        var blob = storage.Database.Read(db => OpenForAnnotation(db, request));
+        var blob = await storage.Database.ReadAsync(db => OpenForAnnotation(db, request));
         await XmlBody.WriteAsync(request.Http, 200, BlobTags.ToXml(blob.Tags));
     }
 

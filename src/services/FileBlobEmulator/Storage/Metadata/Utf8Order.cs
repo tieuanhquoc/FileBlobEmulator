@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace FileBlobEmulator.Storage;
+namespace FileBlobEmulator.Storage.Metadata;
 
 /// <summary>
 /// The order SQLite sorts text in. It differs from .NET's ordinal order for characters outside the basic plane, and

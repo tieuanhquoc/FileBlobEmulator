@@ -2,6 +2,8 @@ using System.Xml.Linq;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
 using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Content;
+using FileBlobEmulator.Storage.Metadata;
 using static FileBlobEmulator.Http.ProtocolParts;
 
 namespace FileBlobEmulator.Blob;
@@ -22,8 +24,8 @@ public sealed partial class BlobProtocol(StorageEngine storage, ServicePropertie
 
     public ServiceKind Kind => ServiceKind.Blob;
 
-    public ResourceAccess? LoadAccess(string resource) =>
-        storage.Database.Read(db => db.FindContainer(resource)) is { } container
+    public async Task<ResourceAccess?> LoadAccessAsync(string resource) =>
+        await storage.Database.ReadAsync(db => db.FindContainer(resource)) is { } container
             ? new ResourceAccess(container.PublicAccess, container.Policies)
             : null;
 
@@ -134,7 +136,7 @@ public sealed partial class BlobProtocol(StorageEngine storage, ServicePropertie
         expression => BlobTagFilter.Parse(expression).Matches(container, tags);
 
     /// <summary>
-    /// Runs a metadata change that refers to a freshly written chunk. The file is removed again when the change fails
+    /// Runs a metadata change that refers to a freshly written chunk. The chunk is removed again when the change fails
     /// or does not use it.
     /// </summary>
     private async Task<T> CommitAsync<T>(NewChunk chunk, Func<WriteDb, T> change)
@@ -150,14 +152,14 @@ public sealed partial class BlobProtocol(StorageEngine storage, ServicePropertie
                 return result;
             });
         }
-        catch (CommitFailedException)
+        catch (CommitUnknownException)
         {
-            // Unknown whether the commit reached the disk, so the file stays. The next start settles it.
+            // The database may refer to the chunk, so it has to stay.
             throw;
         }
         catch
         {
-            storage.Chunks.Discard(chunk);
+            await storage.Chunks.DiscardAsync(chunk);
             throw;
         }
     }
@@ -179,7 +181,7 @@ public sealed partial class BlobProtocol(StorageEngine storage, ServicePropertie
         }
         catch
         {
-            storage.Chunks.Discard(chunk);
+            await storage.Chunks.DiscardAsync(chunk);
             throw;
         }
     }

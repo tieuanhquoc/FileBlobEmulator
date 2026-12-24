@@ -38,7 +38,7 @@ public sealed partial class TableProtocol
             try
             {
                 var route = Resolve(query);
-                await route.Handler(query, AuthorizePart(request, grant, query, route.Operation));
+                await route.Handler(query, await AuthorizePartAsync(request, grant, query, route.Operation));
             }
             catch (StorageException ex)
             {
@@ -74,7 +74,7 @@ public sealed partial class TableProtocol
                 if (part.Resource is null || part.Resource is "$batch")
                     throw BatchBody.Invalid("Batches cannot be nested.");
                 var operation = ChangeOperation(part, MethodOf(part), TableTarget.Parse(part.Resource));
-                var partGrant = AuthorizePart(request, grant, part, operation);
+                var partGrant = await AuthorizePartAsync(request, grant, part, operation);
                 var change = await ReadChangeAsync(part);
                 if (changes.Count > 0 && (!changes[0].Change.PartitionKey.Equals(change.PartitionKey, StringComparison.Ordinal) ||
                                           !changes[0].Change.Table.Equals(change.Table, StringComparison.OrdinalIgnoreCase)))
@@ -128,6 +128,8 @@ public sealed partial class TableProtocol
     /// Parts have no credentials of their own. A SAS on the batch is checked again for each part, because it may cover
     /// only some tables, keys or kinds of change.
     /// </summary>
-    private Grant AuthorizePart(StorageRequest outer, Grant grant, StorageRequest part, Operation operation) =>
-        grant.HasAccountKey || grant.Bearer is not null ? grant : authenticator.Authorize(part.WithQueryOf(outer), operation, LoadAccess);
+    private async Task<Grant> AuthorizePartAsync(StorageRequest outer, Grant grant, StorageRequest part, Operation operation) =>
+        grant.HasAccountKey || grant.Bearer is not null
+            ? grant
+            : await authenticator.AuthorizeAsync(part.WithQueryOf(outer), operation, LoadAccessAsync);
 }

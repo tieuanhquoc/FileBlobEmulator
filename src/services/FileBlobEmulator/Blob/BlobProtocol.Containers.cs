@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Xml.Linq;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
-using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Metadata;
 using static FileBlobEmulator.Http.ProtocolParts;
 
 namespace FileBlobEmulator.Blob;
@@ -22,16 +22,16 @@ public sealed partial class BlobProtocol
         {
             if (db.FindContainer(name) is not null)
                 throw new StorageException(409, "ContainerAlreadyExists", "The specified container already exists.");
-            db.Insert("INSERT INTO containers(name, etag, last_modified, metadata, public_access, acl) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                name, row.ETag, row.LastModified.Ticks, Json.Save(row.Metadata), row.PublicAccess, AccessPolicies.Empty);
+            db.Execute("INSERT INTO containers(name, etag, last_modified, metadata, public_access, acl) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                db.Key(name), row.ETag, row.LastModified.Ticks, Json.Save(row.Metadata), row.PublicAccess, AccessPolicies.Empty);
         });
         WriteVersionHeaders(request.Http.Response, row.ETag, row.LastModified);
         request.Http.Response.StatusCode = 201;
     }
 
-    private Task GetContainerProperties(StorageRequest request, Grant grant)
+    private async Task GetContainerProperties(StorageRequest request, Grant grant)
     {
-        var row = storage.Database.Read(db => db.GetContainer(request.Resource));
+        var row = await storage.Database.ReadAsync(db => db.GetContainer(request.Resource));
         Lease.CheckRead(row.Lease, request.Header("x-ms-lease-id"), "Container", request.Now);
         var headers = request.Http.Response.Headers;
         WriteVersionHeaders(request.Http.Response, row.ETag, row.LastModified);
@@ -42,7 +42,6 @@ public sealed partial class BlobProtocol
         headers["x-ms-has-immutability-policy"] = "false";
         headers["x-ms-has-legal-hold"] = "false";
         request.Http.Response.ContentLength = 0;
-        return Task.CompletedTask;
     }
 
     private async Task DeleteContainer(StorageRequest request, Grant grant)
@@ -63,7 +62,7 @@ public sealed partial class BlobProtocol
 
     private async Task GetContainerAcl(StorageRequest request, Grant grant)
     {
-        var row = storage.Database.Read(db => db.GetContainer(request.Resource));
+        var row = await storage.Database.ReadAsync(db => db.GetContainer(request.Resource));
         Lease.CheckRead(row.Lease, request.Header("x-ms-lease-id"), "Container", request.Now);
         WriteVersionHeaders(request.Http.Response, row.ETag, row.LastModified);
         if (row.PublicAccess is not null)

@@ -1,5 +1,7 @@
 ﻿FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
 WORKDIR /app
+# The drivers of PostgreSQL and SQL Server look for libgssapi, and print an error without it.
+RUN apt-get update && apt-get install -y --no-install-recommends libgssapi-krb5-2 && rm -rf /var/lib/apt/lists/*
 RUN mkdir blob-data logs && chown "${APP_UID}" blob-data logs
 USER "${APP_UID}"
 ENV LISTEN_ADDRESS=0.0.0.0

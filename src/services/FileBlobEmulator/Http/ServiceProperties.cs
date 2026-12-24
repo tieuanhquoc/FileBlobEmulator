@@ -24,7 +24,8 @@ public sealed class ServiceProperties(StorageEngine storage)
             return null;
         return (request.Method, request.Query("comp")) switch
         {
-            ("GET", "properties") => new OperationRoute(GetProperties, (_, _) => XmlBody.WriteAsync(request.Http, 200, Get(request.Service))),
+            ("GET", "properties") => new OperationRoute(GetProperties, async (_, _) =>
+                await XmlBody.WriteAsync(request.Http, 200, await GetAsync(request.Service))),
             ("PUT", "properties") => new OperationRoute(SetProperties, async (_, _) =>
             {
                 await SetAsync(request.Service, await XmlBody.ReadAsync(request));
@@ -35,12 +36,15 @@ public sealed class ServiceProperties(StorageEngine storage)
         };
     }
 
-    public XElement Get(ServiceKind service) => _cache.GetOrAdd(service, kind =>
+    public async ValueTask<XElement> GetAsync(ServiceKind service)
     {
-        var xml = storage.Database.Read(db =>
-            db.Scalar<string>("SELECT xml FROM service_properties WHERE service = ?1", kind.ToString()));
-        return xml is null ? Defaults(kind) : XElement.Parse(xml);
-    });
+        if (_cache.TryGetValue(service, out var cached))
+            return cached;
+        var xml = await storage.Database.ReadAsync(db =>
+            db.Scalar<string>("SELECT xml FROM service_properties WHERE service = ?1", service.ToString()));
+        // A change that was saved in the meantime wins over what was read before it.
+        return _cache.GetOrAdd(service, xml is null ? Defaults(service) : XElement.Parse(xml));
+    }
 
     /// <summary>Replaces the elements that are present in the request and keeps the others.</summary>
     private async Task SetAsync(ServiceKind service, XElement? update)
@@ -53,16 +57,18 @@ public sealed class ServiceProperties(StorageEngine storage)
         if (string.Equals(update.Element("DeleteRetentionPolicy")?.Element("Enabled")?.Value, "true", StringComparison.OrdinalIgnoreCase))
             throw StorageException.NotImplemented("Soft delete");
 
-        var merged = new XElement(Get(service));
+        var merged = new XElement(await GetAsync(service));
         foreach (var element in update.Elements())
         {
             merged.Element(element.Name)?.Remove();
             merged.Add(new XElement(element));
         }
 
-        await storage.Database.WriteAsync(db => db.Execute(
-            "INSERT INTO service_properties VALUES(?1, ?2) ON CONFLICT(service) DO UPDATE SET xml = excluded.xml",
-            service.ToString(), merged.ToString(SaveOptions.DisableFormatting)));
+        await storage.Database.WriteAsync(db =>
+        {
+            db.Execute("DELETE FROM service_properties WHERE service = ?1", service.ToString());
+            db.Execute("INSERT INTO service_properties(service, xml) VALUES(?1, ?2)", service.ToString(), merged.ToString(SaveOptions.DisableFormatting));
+        });
         _cache[service] = merged;
     }
 
