@@ -1,8 +1,9 @@
 
 .idea/
 
-src/services/FileBlobEmulator/bin/
+bin/
+obj/
 
-src/services/FileBlobEmulator/logs/
-
-src/services/FileBlobEmulator/obj/
+# Data and logs of a server that was started from the source tree.
+blob-data/
+logs/

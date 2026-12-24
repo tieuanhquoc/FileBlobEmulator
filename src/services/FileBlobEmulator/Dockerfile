@@ -1,12 +1,15 @@
-﻿FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS base
-USER "${APP_UID}"
+﻿FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
 WORKDIR /app
-EXPOSE 8080
-EXPOSE 8081
+RUN mkdir blob-data logs && chown "${APP_UID}" blob-data logs
+USER "${APP_UID}"
+ENV LISTEN_ADDRESS=0.0.0.0
+ENV ASPNETCORE_HTTP_PORTS=
+EXPOSE 10000 10001 10002
 
-FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
+COPY ["global.json", "Directory.Build.props", "BannedSymbols.txt", ".editorconfig", "./"]
 COPY ["src/services/FileBlobEmulator/FileBlobEmulator.csproj", "src/services/FileBlobEmulator/"]
 RUN dotnet restore "src/services/FileBlobEmulator/FileBlobEmulator.csproj"
 COPY . .

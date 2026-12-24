@@ -1,51 +1,105 @@
-using FileBlobEmulator.Middleware;
-using FileBlobEmulator.Services;
+using System.Text;
+using FileBlobEmulator.Auth;
+using FileBlobEmulator.Blob;
+using FileBlobEmulator.Hosting;
+using FileBlobEmulator.Http;
+using FileBlobEmulator.Queue;
+using FileBlobEmulator.Storage;
+using FileBlobEmulator.Table;
 using Serilog;
 
-var builder = WebApplication.CreateBuilder(args);
-
 Log.Logger = new LoggerConfiguration()
-    .WriteTo.Console()
+    .MinimumLevel.Information()
+    .MinimumLevel.Override("Microsoft.AspNetCore", Serilog.Events.LogEventLevel.Warning)
+    .WriteTo.Console(formatProvider: System.Globalization.CultureInfo.InvariantCulture)
     .WriteTo.File(
         path: "logs/blobserver-.log",
         rollingInterval: RollingInterval.Day,
-        formatter: new Serilog.Formatting.Compact.CompactJsonFormatter()
-    )
-    .MinimumLevel.Information()
+        retainedFileCountLimit: 14,
+        formatter: new Serilog.Formatting.Compact.CompactJsonFormatter())
     .CreateLogger();
 
-builder.Services.AddSingleton<SharedKeyValidator>(_ =>
+try
 {
-    var account = Environment.GetEnvironmentVariable("BLOB_ACCOUNT_NAME")
-                  ?? throw new InvalidOperationException("BLOB_ACCOUNT_NAME not set");
+    var options = ServerOptions.FromEnvironment();
+    using var loggers = new Serilog.Extensions.Logging.SerilogLoggerFactory(Log.Logger);
+    // Opened before the server listens, so a problem with the data stops the start instead of failing requests.
+    var storage = await StorageEngine.OpenAsync(options.DataRoot, loggers);
+    await using (storage.ConfigureAwait(false))
+    {
+        var app = Build(args, options, storage);
+        await using (app.ConfigureAwait(false))
+        {
+            Log.Information("Account {Account}, data in {DataRoot}, {Scheme} on {Address}, ports {Ports}", options.Account.Name,
+                options.DataRoot, options.Certificate is null ? "http" : "https", options.ListenAddress, options.Ports);
+            await app.RunAsync();
+        }
+    }
 
-    var key = Environment.GetEnvironmentVariable("BLOB_ACCOUNT_KEY")
-              ?? throw new InvalidOperationException("BLOB_ACCOUNT_KEY not set");
-
-    return new SharedKeyValidator(account, key);
-});
-
-
-builder.Services.AddScoped<SharedKeyAuthFilter>();
-builder.Services.AddScoped<BlobFileBackend>();
-
-builder.Host.UseSerilog();
-builder.Services.AddSwaggerGen();
-builder.Services.AddControllers();
-builder.Services.AddOpenApi();
-builder.Services.AddRouting(option => option.LowercaseUrls = true);
-
-var app = builder.Build();
-app.UseMiddleware<SharedKeyAuthMiddleware>();
-app.UseSerilogRequestLogging();
-app.UseRouting();
-app.MapControllers();
-if (app.Environment.IsDevelopment())
+    return 0;
+}
+catch (Exception ex) when (ex is ConfigurationException or DataDirectoryException)
 {
-    app.UseSwagger();
-    app.MapOpenApi();
-    app.UseSwaggerUI();
+    // The message says what to do, a stack trace would only hide it.
+    Log.Fatal("{Message}", ex.Message);
+    return 1;
+}
+catch (Exception ex)
+{
+    Log.Fatal(ex, "The server stopped because of an unexpected error");
+    return 1;
+}
+finally
+{
+    await Log.CloseAndFlushAsync();
 }
 
-app.UseHttpsRedirection();
-await app.RunAsync();
+static WebApplication Build(string[] args, ServerOptions options, StorageEngine storage)
+{
+    var builder = WebApplication.CreateSlimBuilder(args);
+    builder.Host.UseSerilog();
+    builder.WebHost.UseKestrelHttpsConfiguration().ConfigureKestrel(kestrel =>
+    {
+        kestrel.AddServerHeader = false;
+        kestrel.ResponseHeaderEncodingSelector = _ => Encoding.UTF8;
+        // Every operation checks its own limit. Blob uploads can be several gigabytes.
+        kestrel.Limits.MaxRequestBodySize = null;
+        // A blob name of 1024 characters takes up to 12 bytes each when percent-encoded, and a SAS comes on top.
+        kestrel.Limits.MaxRequestLineSize = 32 * 1024;
+        foreach (var port in options.Ports.Keys)
+        {
+            kestrel.Listen(options.ListenAddress, port, listen =>
+            {
+                if (options.Certificate is not null)
+                    listen.UseHttps(options.Certificate);
+            });
+        }
+    });
+    builder.Services
+        .AddSingleton(storage)
+        .AddSingleton(options.Account)
+        .AddSingleton<RequestAuthenticator>()
+        .AddSingleton<ServiceProperties>()
+        .AddSingleton<StorageDispatcher>()
+        .AddSingleton<IStorageProtocol, BlobProtocol>()
+        .AddSingleton<IStorageProtocol, QueueProtocol>()
+        .AddSingleton<IStorageProtocol, TableProtocol>()
+        .AddHostedService<UncommittedBlockCleanup>();
+
+    var app = builder.Build();
+    app.UseSerilogRequestLogging();
+    app.Run(async http =>
+    {
+        // Account names cannot collide with this, because a request for an account alone is never a plain GET.
+        if (HttpMethods.IsGet(http.Request.Method) && http.Request.Path.Equals("/health", StringComparison.Ordinal))
+        {
+            storage.Database.Read(db => db.Scalar<string>("SELECT value FROM meta WHERE key = 'store_id'"));
+            await http.Response.WriteAsync("ok", http.RequestAborted);
+            return;
+        }
+
+        var dispatcher = http.RequestServices.GetRequiredService<StorageDispatcher>();
+        await dispatcher.HandleAsync(http, options.Ports[http.Connection.LocalPort]);
+    });
+    return app;
+}
