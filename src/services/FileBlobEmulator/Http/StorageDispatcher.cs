@@ -37,7 +37,10 @@ public sealed class StorageDispatcher(
 
     private readonly Dictionary<ServiceKind, IStorageProtocol> _protocols = protocols.ToDictionary(protocol => protocol.Kind);
 
-    public async Task HandleAsync(HttpContext http, ServiceKind kind)
+    /// <param name="http">The request to answer.</param>
+    /// <param name="kind">The service it is for.</param>
+    /// <param name="outer">Access that was proven in another way than by this request, such as a session of the UI.</param>
+    public async Task HandleAsync(HttpContext http, ServiceKind kind, Grant? outer = null)
     {
         var protocol = _protocols[kind];
         var requestId = Guid.NewGuid().ToString();
@@ -54,7 +57,7 @@ public sealed class StorageDispatcher(
 
             Cors.AddHeaders(request, await properties.GetAsync(kind));
             var route = protocol.Resolve(request);
-            var grant = await authenticator.AuthorizeAsync(request, route.Operation, protocol.LoadAccessAsync);
+            var grant = await authenticator.AuthorizeAsync(request, route.Operation, protocol.LoadAccessAsync, outer);
             RejectUnsupportedHeaders(request);
             await route.Handler(request, grant);
         }

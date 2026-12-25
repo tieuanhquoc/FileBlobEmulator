@@ -29,7 +29,7 @@ public sealed class RequestAuthenticator(StorageAccount account)
     /// <param name="loadAccess">Reads the access rules of a container, queue or table. Asked only when they matter.</param>
     /// <param name="outer">
     /// What the surrounding request was allowed to do, for a request inside another one: a copy source or a part of a batch.
-    /// It counts only when the inner request has no credentials of its own.
+    /// Also the access of a session of the UI. It counts only when the request has no credentials of its own.
     /// </param>
     public async Task<Grant> AuthorizeAsync(
         StorageRequest request, Operation operation, Func<string, Task<ResourceAccess?>> loadAccess, Grant? outer = null)
@@ -44,7 +44,8 @@ public sealed class RequestAuthenticator(StorageAccount account)
             return FromHeader(request, operation, authorization);
         if (SasToken.IsPresent(request))
             return SasToken.IsAccountSas(request) ? FromAccountSas(request, operation) : await FromServiceSasAsync(request, operation, loadAccess);
-        if (outer is { CoversAccount: true })
+        // Access from outside obeys the same limits as when it is proven by the request itself.
+        if (outer is { CoversAccount: true } && (outer.Bearer is not null || !operation.BearerOnly))
             return outer;
         if (await AllowsAnonymousAsync(request, operation, loadAccess))
             return new Grant(Anonymous: true);

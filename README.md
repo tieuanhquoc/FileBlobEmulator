@@ -23,6 +23,7 @@ It is meant for development and tests with one server. Do not expose it to the i
 ```bash
 docker run -d --name storage \
   -p 127.0.0.1:10000:10000 -p 127.0.0.1:10001:10001 -p 127.0.0.1:10002:10002 \
+  -p 127.0.0.1:10003:10003 \
   -e BLOB_ACCOUNT_NAME=devstoreaccount1 \
   -e BLOB_ACCOUNT_KEY=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw== \
   -v storage-data:/app/blob-data \
@@ -31,9 +32,11 @@ docker run -d --name storage \
 
 ### Run from Source
 
-Needs the .NET 10 SDK. The account and the ports for this are in `src/services/FileBlobEmulator/Properties/launchSettings.json`.
+Needs the .NET 10 SDK, and Node 24 with corepack for the [web page](#web-page). Without the first two commands the server runs without the page. The account and the ports for this are in `src/services/FileBlobEmulator/Properties/launchSettings.json`.
 
 ```bash
+corepack pnpm --dir src/web/storage-ui install
+corepack pnpm --dir src/web/storage-ui build
 dotnet run --project src/services/FileBlobEmulator
 ```
 
@@ -61,6 +64,15 @@ await container.GetBlobClient("myblob.txt").UploadAsync(BinaryData.FromString("H
 
 In Storage Explorer, choose *Local storage emulator*, or *Storage account or service* with the connection string.
 
+## Web Page
+
+Open <http://localhost:10003> and sign in with the account key or a connection string. The page shows and changes containers, blobs, queues and tables: upload and download, metadata, tags, snapshots, SAS links, messages and entities with their types.
+
+- The key is checked by the server and is not kept in the browser. Signing in ends when the server restarts, or after 12 hours without use.
+- The page has the rights of the account key. Publish the port only where you would also give out the key, and use HTTPS when others can listen.
+- A proxy in front of it has to pass on the `Host` header unchanged. Otherwise the server takes the requests for those of a foreign page and refuses them.
+- When Docker publishes the services under other ports, enter those on the *Connection* page. SAS links and copied addresses use them then.
+
 ## Settings
 
 All settings are environment variables.
@@ -74,6 +86,7 @@ All settings are environment variables.
 | `BLOB_PORTS` | Ports of the blob service, comma-separated | `10000` (image: `10000,8080`) |
 | `QUEUE_PORTS` | Ports of the queue service | `10001` |
 | `TABLE_PORTS` | Ports of the table service | `10002` |
+| `UI_PORT` | Port of the web page, `off` turns it off | `10003` |
 | `LISTEN_ADDRESS` | IP address to listen on | `127.0.0.1` (image: `0.0.0.0`) |
 | `HTTPS_CERT_PATH` | PFX or PEM certificate. When set, all ports use HTTPS | none |
 | `HTTPS_KEY_PATH` | Private key of a PEM certificate | none |
@@ -224,10 +237,19 @@ The same tests run against other stores:
 
 One run writes about 3 GB to S3. When the test service is full, servers do not start or answer 503.
 
+The web page is in `src/web/storage-ui` (React, components of [Untitled UI](https://github.com/untitleduico/react)). Run these there, with the Node version of `.nvmrc`:
+
+| Command | What it does |
+|---------|--------------|
+| `pnpm dev` | Serves the page with reloading, for a server on port 10003. `STORAGE_UI_SERVER` names another one |
+| `pnpm test` | Fast tests without a browser |
+| `pnpm build` | Checks types and builds into `dist/`. The next `dotnet build` copies it next to the server |
+| `pnpm test:e2e` | Uses the page in the installed Chrome with a real server. Needs `pnpm build` and `dotnet build` before |
+
 Every build runs the .NET, Meziantou and banned-API analyzers. Packages are set in `Directory.Build.props`, severities in `.editorconfig`, and APIs that can lose stored data in `BannedSymbols.txt`.
 
 Logs go to the console and to `logs/blobserver-<date>.log` as JSON. Files are kept for 14 days.
 
 ## License
 
-Apache License 2.0 - See [LICENSE](LICENSE) for details.
+Apache License 2.0 - See [LICENSE](LICENSE) for details. The licences of what the web page contains are delivered with it as `/licenses.md` and `/notices.txt`.

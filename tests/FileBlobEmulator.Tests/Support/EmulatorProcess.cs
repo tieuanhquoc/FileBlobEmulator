@@ -23,8 +23,9 @@ public sealed class EmulatorProcess : IAsyncDisposable
     {
         Root = root;
         Https = https;
-        var ports = FreePorts(3);
-        (BlobPort, QueuePort, TablePort) = (ports[0], ports[1], ports[2]);
+        var ports = FreePorts(4);
+        (BlobPort, QueuePort, TablePort, UiPort) = (ports[0], ports[1], ports[2], ports[3]);
+        UiSetting = UiPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     public string Root { get; }
@@ -39,6 +40,10 @@ public sealed class EmulatorProcess : IAsyncDisposable
     public int BlobPort { get; }
     public int QueuePort { get; }
     public int TablePort { get; }
+    public int UiPort { get; }
+
+    /// <summary>What the server is told about its web page. Can be exchanged while the server is stopped.</summary>
+    public string UiSetting { get; set; }
     public string ConnectionString =>
         $"DefaultEndpointsProtocol=http;AccountName={TestAccount.Name};AccountKey={TestAccount.Key};BlobEndpoint=http://127.0.0.1:{BlobPort}/{TestAccount.Name};" +
         $"QueueEndpoint=http://127.0.0.1:{QueuePort}/{TestAccount.Name};TableEndpoint=http://127.0.0.1:{TablePort}/{TestAccount.Name};";
@@ -219,6 +224,7 @@ public sealed class EmulatorProcess : IAsyncDisposable
         Set("BLOB_PORTS", BlobPort);
         Set("QUEUE_PORTS", QueuePort);
         Set("TABLE_PORTS", TablePort);
+        Set("UI_PORT", UiSetting);
         foreach (var (name, value) in Database.Settings.Concat(Content.Settings))
             Set(name, value);
         if (Https)

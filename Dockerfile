@@ -1,6 +1,15 @@
+# The web page. Node is only needed to build it and is not part of the image.
+FROM node:24-alpine AS ui
+WORKDIR /ui
+RUN corepack enable
+COPY ["src/web/storage-ui/package.json", "src/web/storage-ui/pnpm-lock.yaml", "./"]
+RUN pnpm install --frozen-lockfile
+COPY src/web/storage-ui .
+RUN pnpm build
+
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine AS base
 WORKDIR /app
-EXPOSE 10000 10001 10002
+EXPOSE 10000 10001 10002 10003
 
 # Update Alpine packages to get latest security fixes for BusyBox
 # krb5-libs: the drivers of PostgreSQL and SQL Server look for it, and print an error without it.
@@ -15,6 +24,7 @@ COPY ["global.json", "Directory.Build.props", "BannedSymbols.txt", ".editorconfi
 COPY ["src/services/FileBlobEmulator/FileBlobEmulator.csproj", "src/services/FileBlobEmulator/"]
 RUN dotnet restore "src/services/FileBlobEmulator/FileBlobEmulator.csproj"
 COPY . .
+COPY --from=ui /ui/dist src/web/storage-ui/dist
 WORKDIR "/src/src/services/FileBlobEmulator"
 RUN dotnet build "FileBlobEmulator.csproj" -c $BUILD_CONFIGURATION -o /app/build
 

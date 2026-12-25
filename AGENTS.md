@@ -28,6 +28,9 @@ The server is `src/services/FileBlobEmulator`. Every request takes the same way:
 | Blob service, one part per group of operations | `src/services/FileBlobEmulator/Blob/` |
 | Queue service | `src/services/FileBlobEmulator/Queue/` |
 | Table service, `$filter`, typed values | `src/services/FileBlobEmulator/Table/` |
+| Port of the web page: signing in, SAS links, passing requests on to the services | `src/services/FileBlobEmulator/Ui/` |
+| Web page (React) | `src/web/storage-ui/src/`: `api/` requests, `lib/` logic, `ui/` shared parts, `screens/` |
+| Tests of the web page | `src/web/storage-ui/tests/`, in a browser `src/web/storage-ui/e2e/` |
 | Import from Azurite | `src/tools/AzuriteImporter/` |
 | Tests against the real server process | `tests/FileBlobEmulator.Tests/` |
 | Local run profile (ports, dev account) | `src/services/FileBlobEmulator/Properties/launchSettings.json` |
@@ -42,10 +45,13 @@ dotnet build FileBlobEmulator.sln
 dotnet run --project src/services/FileBlobEmulator
 dotnet test --project tests/FileBlobEmulator.Tests
 dotnet run --project src/services/FileBlobEmulator -- verify
+corepack pnpm --dir src/web/storage-ui build
+corepack pnpm --dir src/web/storage-ui test
+corepack pnpm --dir src/web/storage-ui test:e2e
 docker build -t fileblobemulator .
 ```
 
-CI runs CodeQL, a build where every warning is an error, and the tests on disk and SQLite, which is what they use without variables. A change in `src/services/FileBlobEmulator/Storage/` or in SQL also needs the other databases and S3, see *Development* in `README.md`.
+CI runs CodeQL, a build where every warning is an error, the tests of the web page, and the tests on disk and SQLite, which is what they use without variables. A change in `src/services/FileBlobEmulator/Storage/` or in SQL also needs the other databases and S3, see *Development* in `README.md`.
 
 ## Analyzer rules
 
@@ -76,4 +82,10 @@ CI runs CodeQL, a build where every warning is an error, and the tests on disk a
 - Drivers and SDKs throw types they do not document. Around code that only calls them, catch everything instead of a list of types. An exception that leaves the writer or a reader thread ends the server. `Db.IsConnectionFailure` is the one place that tells a broken connection from a refused statement.
 - macOS resets connections when more than 128 wait on one port, also for Docker ports. Test clients share a transport with a limit, see `ClientDefaults`.
 - There are two Dockerfiles. The one in the repo root is published, the one next to the project is the IDE template.
+- The server serves the copy of the web page in its output folder. After a change run `pnpm build`, then `dotnet build`, or use `pnpm dev`. `test:e2e` needs both builds too.
+- `components/`, `hooks/`, `styles/` and `utils/` of the web page are copied from Untitled UI. Note changes in `src/web/storage-ui/src/components/README.md`, and never copy from its PRO version.
+- The web page does not use the Azure SDK for tables, because it reads a Double such as 3.0 as Int32 and would save it as one. Use `api/entity.ts`.
+- Read the query of the web page's address with `lib/use-address.ts`. The hook of wouter decodes it twice and mixes up blobs such as `a%20b` and `a b`.
+- The ports speak only HTTP/1.1. With HTTP/2 a browser sends header names in lower case, which would change the names of metadata.
+- With the path prefix of the UI port, Azure SDK clients read account, container and blob names from their URL wrongly. Never use `client.name` there.
 - `README.md` and `DOCKER_HUB_README.md` repeat the same settings and tables. Update both.
