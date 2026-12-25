@@ -1,0 +1,34 @@
+name: Build and test
+
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Set up .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        global-json-file: global.json
+
+    # Analyzer findings are warnings on a developer machine and stop a pull request here.
+    - name: Build
+      run: dotnet build FileBlobEmulator.sln -warnaserror
+
+    # Without variables the tests use disk and SQLite. The other databases and S3 are tested by hand, see README.md.
+    - name: Test
+      run: dotnet test --project tests/FileBlobEmulator.Tests --no-build

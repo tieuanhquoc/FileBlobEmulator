@@ -1,0 +1,45 @@
+namespace FileBlobEmulator.Auth;
+
+public enum PublicAccess
+{
+    None,
+
+    /// <summary>Anonymous when the container allows public access to blobs or to the whole container.</summary>
+    Blob,
+
+    /// <summary>Anonymous only when the container allows public access to the whole container.</summary>
+    Container
+}
+
+/// <summary>
+/// What a request needs in order to be allowed. A permission set grants access when the token holds any of its
+/// letters. An empty set means that kind of token can never do it.
+/// </summary>
+/// <param name="Name">Used in logs.</param>
+/// <param name="ServiceSas">Letters accepted from a container, blob, queue or table SAS.</param>
+/// <param name="ResourceTypes">Account SAS resource types: s service, c container, o object.</param>
+/// <param name="AccountSas">Letters accepted from an account SAS.</param>
+/// <param name="Public">Anonymous access level.</param>
+/// <param name="IsWrite">Rejected on the read-only secondary endpoint.</param>
+/// <param name="ContainerSasOnly">A SAS for a single blob does not cover it.</param>
+public sealed record Operation(
+    string Name,
+    string ServiceSas,
+    string ResourceTypes,
+    string AccountSas,
+    PublicAccess Public = PublicAccess.None,
+    bool IsWrite = false,
+    bool ContainerSasOnly = false)
+{
+    /// <summary>Overwriting an existing blob needs write permission. Create alone is only enough for a new one.</summary>
+    public bool CreatesBlob { get; init; }
+
+    /// <summary>The token needs every listed letter instead of any one of them.</summary>
+    public bool NeedsAllPermissions { get; init; }
+
+    /// <summary>Only a bearer token may ask for a user delegation key.</summary>
+    public bool BearerOnly { get; init; }
+
+    /// <summary>Batch parts carry their own authorization, so any valid token may open the envelope.</summary>
+    public bool AnyPermission { get; init; }
+}

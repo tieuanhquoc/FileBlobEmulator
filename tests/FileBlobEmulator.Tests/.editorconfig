@@ -1,0 +1,14 @@
+[*.cs]
+# Tests read and delete their own temporary files.
+dotnet_diagnostic.RS0030.severity = none
+# Test names are sentences.
+dotnet_diagnostic.CA1707.severity = none
+# The test framework needs public classes and passes its own cancellation.
+dotnet_diagnostic.CA1515.severity = none
+dotnet_diagnostic.xUnit1051.severity = none
+# xUnit calls the class that defines a collection a collection.
+dotnet_diagnostic.CA1711.severity = none
+# Strings compare ordinally by default here, and spelling it out in every assertion hides what is checked.
+dotnet_diagnostic.MA0002.severity = none
+# MD5 is the checksum of the storage protocol.
+dotnet_diagnostic.CA5351.severity = none

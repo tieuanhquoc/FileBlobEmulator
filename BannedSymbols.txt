@@ -1,0 +1,9 @@
+F:System.IO.FileMode.Create;Truncates existing data before the new data is complete. Write a temp file with FileMode.CreateNew, flush it to disk, then rename.
+F:System.IO.FileMode.Truncate;Destroys existing data before the new data is complete. Write a temp file, flush it to disk, then rename.
+M:System.IO.File.Create(System.String);Truncates an existing file. Write a temp file with FileMode.CreateNew, flush it to disk, then rename.
+M:System.IO.File.WriteAllBytes(System.String,System.Byte[]);Truncates in place and is not flushed to disk. Write a temp file, flush it, then rename.
+M:System.IO.File.WriteAllText(System.String,System.String);Truncates in place and is not flushed to disk. Write a temp file, flush it, then rename.
+M:System.IO.File.Delete(System.String);Deletes stored data. Allowed only where the last reference to the file was just removed. Suppress with a justification.
+M:System.IO.Directory.Delete(System.String,System.Boolean);Can delete stored data recursively. Suppress with a justification that shows nothing still references it.
+P:System.DateTime.Now;Azure protocol times are UTC. Use DateTimeOffset.UtcNow or TimeProvider.
+P:System.DateTimeOffset.Now;Azure protocol times are UTC. Use DateTimeOffset.UtcNow or TimeProvider.

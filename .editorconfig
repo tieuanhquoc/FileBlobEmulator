@@ -1,0 +1,96 @@
+root = true
+
+[*]
+charset = utf-8
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{json,yml,yaml}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.cs]
+
+# ---- Data safety ----
+# APIs that truncate or delete stored data, listed in BannedSymbols.txt.
+dotnet_diagnostic.RS0030.severity = error
+
+# ---- Security and correctness: these break the build ----
+# SQL built from strings
+dotnet_diagnostic.CA2100.severity = error
+dotnet_diagnostic.CA1857.severity = error
+# XML parsed with DTD or external entities enabled
+dotnet_diagnostic.CA3075.severity = error
+# CancellationToken available but not forwarded, so work outlives an aborted request
+dotnet_diagnostic.CA2016.severity = error
+# ValueTask awaited twice or stored
+dotnet_diagnostic.CA2012.severity = error
+# Blocking call inside an async method
+dotnet_diagnostic.CA1849.severity = error
+# Exception rethrown with "throw ex", which loses the stack trace
+dotnet_diagnostic.CA2200.severity = error
+# async void: exceptions cannot be caught and end the process
+dotnet_diagnostic.MA0155.severity = error
+
+# ---- Protocol text must not depend on culture ----
+# Names, headers, signatures and dates are compared and formatted the same way on every machine.
+dotnet_diagnostic.CA1304.severity = warning
+dotnet_diagnostic.CA1305.severity = warning
+dotnet_diagnostic.CA1310.severity = warning
+dotnet_diagnostic.CA1311.severity = warning
+dotnet_diagnostic.MA0002.severity = warning
+dotnet_diagnostic.MA0074.severity = warning
+
+# ---- Turned off, with the reason ----
+# ASP.NET Core has no SynchronizationContext, so ConfigureAwait(false) changes nothing.
+dotnet_diagnostic.CA2007.severity = none
+dotnet_diagnostic.MA0004.severity = none
+# LoggerMessage delegates only matter on hot paths. File and network I/O dominate here.
+dotnet_diagnostic.CA1848.severity = none
+# Same reason. Newer SDKs report it even for reading a property as a log argument, older ones do not.
+dotnet_diagnostic.CA1873.severity = none
+# Small types that belong together share a file, for example a class and the exception it throws.
+dotnet_diagnostic.MA0048.severity = none
+# This is an application, not a library, so its own types may use concrete collections.
+dotnet_diagnostic.MA0016.severity = none
+# Structs here never cross into native code, so their layout does not matter.
+dotnet_diagnostic.MA0008.severity = none
+# The == operator on strings is already an ordinal comparison.
+dotnet_diagnostic.MA0006.severity = none
+# Same findings as CA1849, CA1305 and CA2200.
+dotnet_diagnostic.MA0042.severity = none
+dotnet_diagnostic.MA0011.severity = none
+dotnet_diagnostic.MA0027.severity = none
+
+# ---- Style ----
+csharp_style_namespace_declarations = file_scoped:warning
+dotnet_diagnostic.IDE0161.severity = warning
+dotnet_sort_system_directives_first = true
+
+# Private instance fields: _camelCase
+dotnet_naming_rule.private_fields.symbols = private_fields
+dotnet_naming_rule.private_fields.style = underscore_camel_case
+dotnet_naming_rule.private_fields.severity = warning
+dotnet_naming_symbols.private_fields.applicable_kinds = field
+dotnet_naming_symbols.private_fields.applicable_accessibilities = private
+dotnet_naming_style.underscore_camel_case.capitalization = camel_case
+dotnet_naming_style.underscore_camel_case.required_prefix = _
+# Private constants and static readonly fields: PascalCase
+dotnet_naming_rule.private_constants.symbols = private_constants
+dotnet_naming_rule.private_constants.style = pascal_case
+dotnet_naming_rule.private_constants.severity = warning
+dotnet_naming_symbols.private_constants.applicable_kinds = field
+dotnet_naming_symbols.private_constants.applicable_accessibilities = private
+dotnet_naming_symbols.private_constants.required_modifiers = const
+dotnet_naming_rule.private_static_readonly.symbols = private_static_readonly
+dotnet_naming_rule.private_static_readonly.style = pascal_case
+dotnet_naming_rule.private_static_readonly.severity = warning
+dotnet_naming_symbols.private_static_readonly.applicable_kinds = field
+dotnet_naming_symbols.private_static_readonly.applicable_accessibilities = private
+dotnet_naming_symbols.private_static_readonly.required_modifiers = static, readonly
+dotnet_naming_style.pascal_case.capitalization = pascal_case
+dotnet_diagnostic.IDE1006.severity = warning

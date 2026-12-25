@@ -1,16 +1,17 @@
-FROM mcr.microsoft.com/dotnet/aspnet:9.0-alpine AS base
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine AS base
 WORKDIR /app
-EXPOSE 8080
-EXPOSE 8081
+EXPOSE 10000 10001 10002
 
 # Update Alpine packages to get latest security fixes for BusyBox
+# krb5-libs: the drivers of PostgreSQL and SQL Server look for it, and print an error without it.
 RUN apk update && apk upgrade --no-cache && \
-    apk add --no-cache icu-libs && \
+    apk add --no-cache icu-libs krb5-libs && \
     rm -rf /var/cache/apk/*
 
-FROM mcr.microsoft.com/dotnet/sdk:9.0-alpine AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
+COPY ["global.json", "Directory.Build.props", "BannedSymbols.txt", ".editorconfig", "./"]
 COPY ["src/services/FileBlobEmulator/FileBlobEmulator.csproj", "src/services/FileBlobEmulator/"]
 RUN dotnet restore "src/services/FileBlobEmulator/FileBlobEmulator.csproj"
 COPY . .
@@ -28,8 +29,17 @@ COPY --from=publish /app/publish .
 # Create blob-data directory
 RUN mkdir -p /app/blob-data
 
-ENV ASPNETCORE_URLS=http://+:8080
 ENV BLOB_ROOT=/app/blob-data
+# Inside a container the server has to accept connections from outside. Which ports are reachable is decided by "docker run -p".
+ENV LISTEN_ADDRESS=0.0.0.0
+# 8080 is the port of earlier images.
+ENV BLOB_PORTS=10000,8080
+# The base image sets this for ASP.NET Core. The ports above replace it.
+ENV ASPNETCORE_HTTP_PORTS=
 ENV DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD \
+    wget -q -O /dev/null "http://127.0.0.1:${BLOB_PORTS%%,*}/health" || \
+    wget -q -O /dev/null --no-check-certificate "https://127.0.0.1:${BLOB_PORTS%%,*}/health" || exit 1
 
 ENTRYPOINT ["dotnet", "FileBlobEmulator.dll"]
