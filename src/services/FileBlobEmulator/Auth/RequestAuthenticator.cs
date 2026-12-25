@@ -15,7 +15,11 @@ public sealed record ResourceAccess(string? PublicAccess, IReadOnlyList<AccessPo
 /// <param name="Anonymous">Allowed by public access alone.</param>
 /// <param name="Range">Limits a table SAS to some entities.</param>
 public sealed record Grant(
-    bool CreateOnly = false, BearerIdentity? Bearer = null, bool HasAccountKey = false, bool Anonymous = false, KeyRange? Range = null);
+    bool CreateOnly = false, BearerIdentity? Bearer = null, bool HasAccountKey = false, bool Anonymous = false, KeyRange? Range = null)
+{
+    /// <summary>The account key and Entra ID tokens open everything in the account. A SAS or public access never does.</summary>
+    public bool CoversAccount => HasAccountKey || Bearer is not null;
+}
 
 /// <summary>Decides whether a request may run. Anything that is not explicitly allowed is refused.</summary>
 public sealed class RequestAuthenticator(StorageAccount account)
@@ -23,7 +27,12 @@ public sealed class RequestAuthenticator(StorageAccount account)
     /// <param name="request">The request to check.</param>
     /// <param name="operation">What it wants to do.</param>
     /// <param name="loadAccess">Reads the access rules of a container, queue or table. Asked only when they matter.</param>
-    public async Task<Grant> AuthorizeAsync(StorageRequest request, Operation operation, Func<string, Task<ResourceAccess?>> loadAccess)
+    /// <param name="outer">
+    /// What the surrounding request was allowed to do, for a request inside another one: a copy source or a part of a batch.
+    /// It counts only when the inner request has no credentials of its own.
+    /// </param>
+    public async Task<Grant> AuthorizeAsync(
+        StorageRequest request, Operation operation, Func<string, Task<ResourceAccess?>> loadAccess, Grant? outer = null)
     {
         if (!string.Equals(request.Account, account.Name, StringComparison.Ordinal))
             throw new StorageException(404, "ResourceNotFound", $"The storage account '{request.Account}' does not exist on this server.");
@@ -35,6 +44,8 @@ public sealed class RequestAuthenticator(StorageAccount account)
             return FromHeader(request, operation, authorization);
         if (SasToken.IsPresent(request))
             return SasToken.IsAccountSas(request) ? FromAccountSas(request, operation) : await FromServiceSasAsync(request, operation, loadAccess);
+        if (outer is { CoversAccount: true })
+            return outer;
         if (await AllowsAnonymousAsync(request, operation, loadAccess))
             return new Grant(Anonymous: true);
         throw new StorageException(403, "AuthorizationFailure",

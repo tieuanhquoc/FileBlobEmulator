@@ -110,14 +110,9 @@ public sealed class StorageDispatcher(
         if (request.Header("x-ms-copy-source-authorization") is { } authorization)
             http.Request.Headers.Authorization = authorization;
         var source = StorageRequest.Parse(http, ServiceKind.Blob, account.Name);
-        // Whoever holds the account key, or a token for the account, could read the source directly.
-        var trusted = (grant.HasAccountKey || grant.Bearer is not null) && !SasToken.IsPresent(source) &&
-                      http.Request.Headers.Authorization.Count == 0 && source.Account.Equals(account.Name, StringComparison.Ordinal);
-        if (trusted)
-            return source;
         try
         {
-            await authenticator.AuthorizeAsync(source, read, _protocols[ServiceKind.Blob].LoadAccessAsync);
+            await authenticator.AuthorizeAsync(source, read, _protocols[ServiceKind.Blob].LoadAccessAsync, grant);
             return source;
         }
         catch (StorageException ex)

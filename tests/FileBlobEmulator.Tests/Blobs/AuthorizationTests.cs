@@ -121,6 +121,8 @@ public sealed class AuthorizationTests(StorageFixture storage)
         var service = new BlobServiceClient(endpoint, new FakeCredential("https://storage.azure.com"), options);
         var container = (await service.CreateBlobContainerAsync("entra")).Value;
         await container.GetBlobClient("x").UploadAsync(BinaryData.FromString("x"));
+        await container.GetBlobClient("copy").SyncCopyFromUriAsync(container.GetBlobClient("x").Uri);
+        Assert.Equal("x", await TextAsync(container.GetBlobClient("copy")));
 
         var key = (await service.GetUserDelegationKeyAsync(new BlobGetUserDelegationKeyOptions(Soon))).Value;
         var builder = new BlobSasBuilder(BlobSasPermissions.Read, Soon) { BlobContainerName = "entra", BlobName = "x", Resource = "b" };

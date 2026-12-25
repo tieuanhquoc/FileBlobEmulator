@@ -258,6 +258,30 @@ public sealed class TableTests(StorageFixture storage)
         Assert.Equal("r", (await table.GetAccessPoliciesAsync()).Value.Single().AccessPolicy.Permission);
     }
 
+    /// <summary>The .NET client never sends credentials inside a batch. Hence the plain request.</summary>
+    [Theory]
+    [InlineData(TableSasPermissions.Add, true)]
+    [InlineData(TableSasPermissions.Read, false)]
+    public async Task Credentials_inside_a_batch_change_nothing(TableSasPermissions permissions, bool isAllowed)
+    {
+        var table = await NewTableAsync();
+        var sas = table.GenerateSasUri(permissions, DateTimeOffset.UtcNow.AddHours(1)).Query;
+        const string entity = """{"PartitionKey":"p","RowKey":"r"}""";
+        var body = string.Join("\r\n",
+            "--b", "Content-Type: multipart/mixed; boundary=c", "",
+            "--c", "Content-Type: application/http", "Content-Transfer-Encoding: binary", "",
+            $"POST {storage.TableEndpoint}/{table.Name} HTTP/1.1", "Authorization: SharedKey nobody:AAAA", "Content-Type: application/json",
+            "Accept: application/json;odata=minimalmetadata", "Prefer: return-no-content", $"Content-Length: {entity.Length}", "", entity,
+            "--c--", "--b--", "");
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri($"{storage.TableEndpoint}/$batch{sas}"));
+        request.Content = new StringContent(body);
+        request.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse("multipart/mixed; boundary=b");
+        using var response = await storage.Http.SendAsync(request);
+        Assert.Equal(202, (int)response.StatusCode);
+        Assert.Contains(isAllowed ? "HTTP/1.1 204" : "HTTP/1.1 403", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(isAllowed ? 1 : 0, (await table.QueryAsync<TableEntity>().ToListAsync()).Count);
+    }
+
     private async Task<TableClient> NewTableAsync()
     {
         var table = _service.GetTableClient("T" + Guid.NewGuid().ToString("N"));

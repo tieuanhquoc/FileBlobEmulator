@@ -143,6 +143,12 @@ public sealed class BlobFeatureTests(StorageFixture storage)
         await Expect.ErrorAsync(403, "CannotVerifyCopySource", () => target.SyncCopyFromUriAsync(source.Uri));
 
         await target.SyncCopyFromUriAsync(source.GenerateSasUri(BlobSasPermissions.Read, expires));
+
+        // Credentials of the source itself are always checked, also when the caller holds the account key.
+        var expired = source.GenerateSasUri(BlobSasPermissions.Read, DateTimeOffset.UtcNow.AddMinutes(-1));
+        await Expect.ErrorAsync(403, "CannotVerifyCopySource", () => container.GetBlobClient("target").SyncCopyFromUriAsync(expired));
+        var otherAccount = new Uri(source.Uri.AbsoluteUri.Replace(TestAccount.Name, "otheraccount", StringComparison.Ordinal));
+        await Expect.ErrorAsync(404, "CannotVerifyCopySource", () => container.GetBlobClient("target").SyncCopyFromUriAsync(otherAccount));
     }
 
     [Fact]

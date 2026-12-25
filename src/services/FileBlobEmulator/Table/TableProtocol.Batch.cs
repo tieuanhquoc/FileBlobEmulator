@@ -116,6 +116,8 @@ public sealed partial class TableProtocol
         var http = StorageDispatcher.CreateContext(outer, part.Method, part.Target);
         foreach (var (name, value) in part.Headers)
             http.Request.Headers.Append(name, value);
+        // The batch as a whole is authorized, see AuthorizePartAsync.
+        http.Request.Headers.Remove("Authorization");
         http.Request.Host = outer.Http.Request.Host;
         http.Request.Body = new MemoryStream(part.Body);
         var request = StorageRequest.Parse(http, Kind, account.Name);
@@ -128,8 +130,6 @@ public sealed partial class TableProtocol
     /// Parts have no credentials of their own. A SAS on the batch is checked again for each part, because it may cover
     /// only some tables, keys or kinds of change.
     /// </summary>
-    private async Task<Grant> AuthorizePartAsync(StorageRequest outer, Grant grant, StorageRequest part, Operation operation) =>
-        grant.HasAccountKey || grant.Bearer is not null
-            ? grant
-            : await authenticator.AuthorizeAsync(part.WithQueryOf(outer), operation, LoadAccessAsync);
+    private Task<Grant> AuthorizePartAsync(StorageRequest outer, Grant grant, StorageRequest part, Operation operation) =>
+        authenticator.AuthorizeAsync(part.WithQueryOf(outer), operation, LoadAccessAsync, grant);
 }

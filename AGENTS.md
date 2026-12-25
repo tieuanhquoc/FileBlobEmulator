@@ -66,6 +66,7 @@ CI runs CodeQL, a build where every warning is an error, and the tests on disk a
 - `dotnet run` uses the account and ports in `launchSettings.json`, not the ones in the examples of `README.md`.
 - A path that works with curl can still fail with an SDK. SDKs sign the encoded URL and depend on headers. Test with an SDK.
 - An operation needs an entry in the operation table of its service. The SAS letters and object types there decide who may call it.
+- Only `RequestAuthenticator` decides about access. For a request inside another one, such as a copy source or a part of a batch, pass it the outer `Grant` instead of skipping the check.
 - Unsupported headers that change the meaning of a request are refused. Add support or keep refusing, never ignore them.
 - Keys sort by UTF-8 bytes in every database. Use `Utf8Order` when comparing them in memory.
 - SQL is written once in the form of SQLite (`?1`, `LIMIT`) and translated by `SqlDialect`. Quote names that are keywords somewhere, such as `"key"` and `"offset"`.
