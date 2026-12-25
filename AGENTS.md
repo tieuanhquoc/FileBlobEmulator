@@ -45,7 +45,7 @@ dotnet run --project src/services/FileBlobEmulator -- verify
 docker build -t fileblobemulator .
 ```
 
-CI only runs CodeQL, it does not run the tests. Without variables the tests use disk and SQLite. A change in `src/services/FileBlobEmulator/Storage/` or in SQL also needs the other databases and S3, see *Development* in `README.md`.
+CI runs CodeQL, a build where every warning is an error, and the tests on disk and SQLite, which is what they use without variables. A change in `src/services/FileBlobEmulator/Storage/` or in SQL also needs the other databases and S3, see *Development* in `README.md`.
 
 ## Analyzer rules
 
