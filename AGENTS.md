@@ -33,6 +33,7 @@ The server is `src/services/FileBlobEmulator`. Every request takes the same way:
 | Tests of the web page | `src/web/storage-ui/tests/`, in a browser `src/web/storage-ui/e2e/` |
 | Import from Azurite | `src/tools/AzuriteImporter/` |
 | Tests against the real server process | `tests/FileBlobEmulator.Tests/` |
+| Azure SDKs of four languages and the Azure CLI against a running server | `tests/clients/` |
 | Local run profile (ports, dev account) | `src/services/FileBlobEmulator/Properties/launchSettings.json` |
 | Published image, Docker Hub page, example with S3 and PostgreSQL | `Dockerfile`, `DOCKER_HUB_README.md`, `compose.sample.yml` |
 | SDK version, analyzers, rule severities | `global.json`, `Directory.Build.props`, `.editorconfig` |
@@ -88,4 +89,5 @@ CI runs CodeQL, a build where every warning is an error, the tests of the web pa
 - Read the query of the web page's address with `lib/use-address.ts`. The hook of wouter decodes it twice and mixes up blobs such as `a%20b` and `a b`.
 - The ports speak only HTTP/1.1. With HTTP/2 a browser sends header names in lower case, which would change the names of metadata.
 - With the path prefix of the UI port, Azure SDK clients read account, container and blob names from their URL wrongly. Never use `client.name` there.
+- The pictures in `docs/images/` show the web page. Docker Hub loads them from the `master` branch.
 - `README.md` and `DOCKER_HUB_README.md` repeat the same settings and tables. Update both.

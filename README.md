@@ -42,29 +42,63 @@ dotnet run --project src/services/FileBlobEmulator
 
 ### Connect
 
-With the account above and the default ports, the short form works in every Azure SDK and tool:
+With the account above and the default ports, the short form works in the Azure SDKs for .NET, Python and JavaScript:
 
 ```
 UseDevelopmentStorage=true
 ```
 
-The long form, for another account or other ports:
+The long form works everywhere. It is needed for another account, other ports and the SDK for Go:
 
 ```
 DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=http://127.0.0.1:10000/<name>;QueueEndpoint=http://127.0.0.1:10001/<name>;TableEndpoint=http://127.0.0.1:10002/<name>;
 ```
+
+**.NET** (`Azure.Storage.Blobs`)
 
 ```csharp
 using Azure.Storage.Blobs;
 
 var container = new BlobContainerClient("UseDevelopmentStorage=true", "mycontainer");
 await container.CreateIfNotExistsAsync();
-await container.GetBlobClient("myblob.txt").UploadAsync(BinaryData.FromString("Hello, World!"));
+await container.GetBlobClient("myblob.txt").UploadAsync(BinaryData.FromString("Hello, World!"), overwrite: true);
+```
+
+**Python** (`azure-storage-blob`)
+
+```python
+from azure.storage.blob import ContainerClient
+
+container = ContainerClient.from_connection_string("UseDevelopmentStorage=true", "mycontainer")
+if not container.exists():
+    container.create_container()
+container.upload_blob("myblob.txt", "Hello, World!", overwrite=True)
+```
+
+**JavaScript** (`@azure/storage-blob`)
+
+```js
+import { ContainerClient } from "@azure/storage-blob";
+
+const container = new ContainerClient("UseDevelopmentStorage=true", "mycontainer");
+await container.createIfNotExists();
+await container.getBlockBlobClient("myblob.txt").uploadData(Buffer.from("Hello, World!"));
+```
+
+The SDK for tables in JavaScript refuses plain HTTP unless it gets `{ allowInsecureConnection: true }`.
+
+**Azure CLI**
+
+```bash
+export AZURE_STORAGE_CONNECTION_STRING="<long form>"
+az storage blob list --container-name mycontainer --output table
 ```
 
 In Storage Explorer, choose *Local storage emulator*, or *Storage account or service* with the connection string.
 
 ## Web Page
+
+![Blobs of a container with the preview of a JSON file](docs/images/web-page-blobs.png)
 
 Open <http://localhost:10003> and sign in with the account key or a connection string. The page shows and changes containers, blobs, queues and tables: upload and download, metadata, tags, snapshots, SAS links, messages and entities with their types.
 
@@ -72,6 +106,13 @@ Open <http://localhost:10003> and sign in with the account key or a connection s
 - The page has the rights of the account key. Publish the port only where you would also give out the key, and use HTTPS when others can listen.
 - A proxy in front of it has to pass on the `Host` header unchanged. Otherwise the server takes the requests for those of a foreign page and refuses them.
 - When Docker publishes the services under other ports, enter those on the *Connection* page. SAS links and copied addresses use them then.
+
+<details>
+<summary>A table in the dark theme</summary>
+
+![Entities of a table in the dark theme](docs/images/web-page-table-dark.png)
+
+</details>
 
 ## Settings
 
@@ -125,6 +166,16 @@ Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_A
 | Account SAS, service SAS, user delegation SAS | Signature, permissions, times and protocol are checked. The IP range `sip` is not |
 | Entra ID token | Needs HTTPS. Only lifetime, issuer and audience are checked, **not the signature**, so any token of that form gets full access |
 | No credentials | Refused, except for reading containers with public access |
+
+Tried on 2026-12-25 against the Docker image with content on disk and SQLite, using [tests/clients](tests/clients):
+
+| Client | Versions (blobs, queues, tables) |
+|--------|----------|
+| .NET | 12.30.2, 12.28.2, 12.13.0 |
+| Python | 12.31.1, 12.18.2, 12.7.0 |
+| JavaScript | 12.34.0, 12.32.0, 13.3.2 |
+| Go | 1.8.4, 1.0.1, 1.4.2 |
+| Azure CLI | 2.82.0 |
 
 **Not supported:** file shares, Data Lake (`.dfs`), blob versioning, soft delete, object replication, encryption with customer keys, and copying from another server. Requests that depend on an unsupported header are refused instead of being ignored.
 
@@ -225,7 +276,9 @@ dotnet test --project tests/FileBlobEmulator.Tests
 
 The tests start the real server on free ports with a temporary directory, use the Azure SDKs, and kill the server while it writes. To run the protocol tests against another server, for example Azurite, set `TEST_ENDPOINTS` to `blob-url,queue-url,table-url`.
 
-The same tests run against other stores:
+`tests/clients/run.sh` lets the SDKs for .NET, Python, JavaScript and Go and the Azure CLI use a server that is already running, see its [README](tests/clients/README.md).
+
+The tests of `tests/FileBlobEmulator.Tests` run against other stores too:
 
 | Variable | Value |
 |----------|-------|

@@ -21,19 +21,21 @@ docker run -d --name storage \
 
 ## Connect
 
-With the account above and the default ports, the short form works in every Azure SDK and tool:
+With the account above and the default ports, the short form works in the Azure SDKs for .NET, Python and JavaScript:
 
 ```
 UseDevelopmentStorage=true
 ```
 
-The long form, for another account or other ports:
+The long form works everywhere. It is needed for another account, other ports and the SDK for Go:
 
 ```
 DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=http://127.0.0.1:10000/<name>;QueueEndpoint=http://127.0.0.1:10001/<name>;TableEndpoint=http://127.0.0.1:10002/<name>;
 ```
 
 ## Web Page
+
+![Blobs of a container with the preview of a JSON file](https://raw.githubusercontent.com/tieuanhquoc/FileBlobEmulator/master/docs/images/web-page-blobs.png)
 
 Open <http://localhost:10003> and sign in with the account key or a connection string. The page shows and changes containers, blobs, queues and tables: upload and download, metadata, tags, snapshots, SAS links, messages and entities with their types.
 
@@ -90,6 +92,16 @@ Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_A
 | Account SAS, service SAS, user delegation SAS | Signature, permissions, times and protocol are checked. The IP range `sip` is not |
 | Entra ID token | Needs HTTPS. Only lifetime, issuer and audience are checked, **not the signature**, so any token of that form gets full access |
 | No credentials | Refused, except for reading containers with public access |
+
+Tried on 2026-12-25 against the Docker image with content on disk and SQLite, using [tests/clients](https://github.com/tieuanhquoc/FileBlobEmulator/tree/master/tests/clients):
+
+| Client | Versions (blobs, queues, tables) |
+|--------|----------|
+| .NET | 12.30.2, 12.28.2, 12.13.0 |
+| Python | 12.31.1, 12.18.2, 12.7.0 |
+| JavaScript | 12.34.0, 12.32.0, 13.3.2 |
+| Go | 1.8.4, 1.0.1, 1.4.2 |
+| Azure CLI | 2.82.0 |
 
 **Not supported:** file shares, Data Lake (`.dfs`), blob versioning, soft delete, object replication, encryption with customer keys, and copying from another server. Requests that depend on an unsupported header are refused instead of being ignored.
 

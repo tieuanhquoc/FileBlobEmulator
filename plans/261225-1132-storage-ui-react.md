@@ -1,6 +1,6 @@
 # Kế hoạch: giao diện quản lý storage bằng React và Untitled UI
 
-Ngày: 2026-12-25. Nhánh: `feat/storage-ui`, tách từ nhánh của PR 6 vì PR đó chưa merge. Trạng thái: **đã làm xong ngày 25/12/2026, chưa commit, CI trên GitHub chưa chạy**.
+Ngày: 2026-12-25. Nhánh: `feat/storage-ui`, tách từ nhánh của PR 6 vì PR đó chưa merge. Trạng thái: **đã làm xong ngày 25/12/2026, CI trên GitHub chưa chạy**.
 
 > Đổi sau khi duyệt (25/12/2026, user chọn): dùng component, màu và font của **Untitled UI React** thay cho `twenty-ui`, thu dòng bảng còn khoảng 40px. Bố cục và chức năng giữ như bản mẫu.
 
