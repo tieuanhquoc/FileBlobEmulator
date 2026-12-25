@@ -131,6 +131,21 @@ public sealed class BlobFeatureTests(StorageFixture storage)
     }
 
     [Fact]
+    public async Task A_SAS_for_the_target_does_not_open_a_private_source()
+    {
+        var source = (await storage.NewContainerAsync()).GetBlockBlobClient("source");
+        await source.UploadAsync(new MemoryStream("private"u8.ToArray()));
+        var container = await storage.NewContainerAsync();
+        var expires = DateTimeOffset.UtcNow.AddHours(1);
+        var target = new BlobContainerClient(container.GenerateSasUri(BlobContainerSasPermissions.All, expires)).GetBlobClient("target");
+
+        await Expect.ErrorAsync(403, "CannotVerifyCopySource", () => target.StartCopyFromUriAsync(source.Uri));
+        await Expect.ErrorAsync(403, "CannotVerifyCopySource", () => target.SyncCopyFromUriAsync(source.Uri));
+
+        await target.SyncCopyFromUriAsync(source.GenerateSasUri(BlobSasPermissions.Read, expires));
+    }
+
+    [Fact]
     public async Task Other_blob_types_copy_from_a_url()
     {
         var container = await storage.NewContainerAsync();

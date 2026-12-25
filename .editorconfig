@@ -51,6 +51,8 @@ dotnet_diagnostic.CA2007.severity = none
 dotnet_diagnostic.MA0004.severity = none
 # LoggerMessage delegates only matter on hot paths. File and network I/O dominate here.
 dotnet_diagnostic.CA1848.severity = none
+# Same reason. Newer SDKs report it even for reading a property as a log argument, older ones do not.
+dotnet_diagnostic.CA1873.severity = none
 # Small types that belong together share a file, for example a class and the exception it throws.
 dotnet_diagnostic.MA0048.severity = none
 # This is an application, not a library, so its own types may use concrete collections.
