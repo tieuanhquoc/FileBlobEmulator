@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -23,7 +21,7 @@ public sealed class EmulatorProcess : IAsyncDisposable
     {
         Root = root;
         Https = https;
-        var ports = FreePorts(6);
+        var ports = TestPorts.Take(6);
         (BlobPort, QueuePort, TablePort, UiPort, FilePort, WebPort) = (ports[0], ports[1], ports[2], ports[3], ports[4], ports[5]);
         UiSetting = UiPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
@@ -273,15 +271,5 @@ public sealed class EmulatorProcess : IAsyncDisposable
         _thumbprint = certificate.Thumbprint;
         File.WriteAllText(Path.Combine(Root, "cert.pem"), certificate.ExportCertificatePem());
         File.WriteAllText(Path.Combine(Root, "key.pem"), key.ExportPkcs8PrivateKeyPem());
-    }
-
-    private static List<int> FreePorts(int count)
-    {
-        // All are held open together, otherwise the same port could be handed out twice.
-        var listeners = Enumerable.Range(0, count).Select(_ => new TcpListener(IPAddress.Loopback, 0)).ToList();
-        listeners.ForEach(listener => listener.Start());
-        var ports = listeners.ConvertAll(listener => ((IPEndPoint)listener.LocalEndpoint).Port);
-        listeners.ForEach(listener => listener.Dispose());
-        return ports;
     }
 }

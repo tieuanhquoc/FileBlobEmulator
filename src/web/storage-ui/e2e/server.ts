@@ -1,27 +1,15 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test as base, expect, type Page } from "@playwright/test";
+import { takePorts } from "./ports";
 
 const program = fileURLToPath(new URL("../../../services/FileBlobEmulator/bin/Debug/net10.0/FileBlobEmulator.dll", import.meta.url));
 
 const account = "testaccount";
-
-async function freePorts(count: number): Promise<number[]> {
-    const servers = await Promise.all(
-        Array.from({ length: count }, () => {
-            const server = createServer();
-            return new Promise<typeof server>((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
-        }),
-    );
-    const ports = servers.map((server) => (server.address() as { port: number }).port);
-    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
-    return ports;
-}
 
 /** A real server with its own empty storage. */
 export class StorageServer {
@@ -36,7 +24,7 @@ export class StorageServer {
 
     async start(): Promise<void> {
         this.directory = await mkdtemp(join(tmpdir(), "storage-ui-"));
-        const [blob, queue, table, ui, file, web] = await freePorts(6);
+        const [blob, queue, table, ui, file, web] = await takePorts(6);
         this.blobPort = blob!;
         this.url = `http://localhost:${ui}`;
         this.environment = {

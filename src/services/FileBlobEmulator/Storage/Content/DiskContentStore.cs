@@ -85,10 +85,23 @@ public sealed class DiskContentStore(DataDirectory directory, ILogger<DiskConten
     {
         var files = new DirectoryInfo(directory.Chunks);
         return (files.Exists ? files.EnumerateFiles("*", SearchOption.AllDirectories) : [])
-            .Select(file => new StoredContent(file.Name, file.Length, file.LastWriteTimeUtc)).ToAsyncEnumerable();
+            .Select(Describe).OfType<StoredContent>().ToAsyncEnumerable();
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    /// <summary>Null when a server that uses the store has deleted the file since its name was read.</summary>
+    private static StoredContent? Describe(FileInfo file)
+    {
+        try
+        {
+            return new StoredContent(file.Name, file.Length, file.LastWriteTimeUtc);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+    }
 
     private void DeletePartial(string path)
     {
