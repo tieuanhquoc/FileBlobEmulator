@@ -111,6 +111,25 @@ public sealed class StorageDispatcher(
     public async Task<StorageRequest> AuthorizeSourceAsync(
         StorageRequest request, Grant grant, string url, IReadOnlyDictionary<ServiceKind, Operation> sources, bool isPath = false)
     {
+        var (source, read) = OpenSource(request, url, sources, isPath);
+        try
+        {
+            await authenticator.AuthorizeAsync(source, read, _protocols[source.Service].LoadAccessAsync, grant);
+            return source;
+        }
+        catch (StorageException ex)
+        {
+            throw new StorageException(ex.Status, "CannotVerifyCopySource", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// The source as a request of its own, and the operation it stands for. Everything that depends on how the address is
+    /// written happens here, so that nothing decides whether the access is checked afterwards.
+    /// </summary>
+    private (StorageRequest Source, Operation Read) OpenSource(
+        StorageRequest request, string url, IReadOnlyDictionary<ServiceKind, Operation> sources, bool isPath)
+    {
         // A name with # or \ that is not encoded would mean another source than the client named.
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Fragment.Length > 0 || url.Contains('\\', StringComparison.Ordinal))
             throw StorageException.InvalidHeader("x-ms-copy-source", url);
@@ -130,15 +149,7 @@ public sealed class StorageDispatcher(
             throw StorageException.InvalidHeader("x-ms-copy-source", url);
         if (kind == ServiceKind.Blob && !isPath && source is { Resource: not null, Item: null })
             source.AddressRootBlob(Blob.BlobProtocol.RootContainer);
-        try
-        {
-            await authenticator.AuthorizeAsync(source, read, _protocols[kind].LoadAccessAsync, grant);
-            return source;
-        }
-        catch (StorageException ex)
-        {
-            throw new StorageException(ex.Status, "CannotVerifyCopySource", ex.Message);
-        }
+        return (source, read);
     }
 
     /// <summary>The service of this server that a URL points to, or null when it is another server.</summary>
