@@ -139,9 +139,14 @@ public sealed partial class BlobProtocol
     /// <summary>The path to move. The client needs the permission to move it there.</summary>
     private async Task<(StorageRequest Source, string Path)> OpenMoveSourceAsync(StorageRequest request, Grant grant)
     {
-        var text = request.Header(PathHeaders.RenameSource)!;
-        if (!text.StartsWith('/'))
+        var text = request.Header(PathHeaders.RenameSource);
+        if (string.IsNullOrEmpty(text) || !text.StartsWith('/') || text.Contains('\\') || text.Contains('#'))
             throw StorageException.InvalidHeader(PathHeaders.RenameSource, text);
+
+        if (!Uri.TryCreate(text, UriKind.Relative, out var relative))
+            throw StorageException.InvalidHeader(PathHeaders.RenameSource, text);
+
+        text = "/" + relative.GetComponents(UriComponents.PathAndQuery, UriFormat.UriEscaped).TrimStart('/');
         // It should start with the file system. The SDK for Go sends the path of its URL, and here that starts with the account.
         if (!request.IsHostStyle && text.StartsWith($"/{request.Account}/", StringComparison.Ordinal) &&
             await storage.Database.ReadAsync(db => db.FindContainer(request.Account)) is null)
