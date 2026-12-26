@@ -156,6 +156,30 @@ public sealed class AccessLimitTests(StorageFixture storage)
         Assert.Equal(400, (await SendAsync("PUT", $"{container.Uri}/other{url.Query}", ("x-ms-copy-source", $"{source.Uri}{url.Query}&comp=metadata"))).Status);
     }
 
+    /// <summary>In a URL, "a#b" is "a" with a fragment and "a\\b" is "a/b", so the request would take another blob than it names.</summary>
+    [Theory]
+    [InlineData("a#b")]
+    [InlineData("a\\b")]
+    public async Task A_source_that_is_not_encoded_is_refused_instead_of_taking_another_blob(string name)
+    {
+        var container = await storage.NewContainerAsync();
+        foreach (var existing in new[] { "a", "a/b" })
+            await container.GetBlobClient(existing).UploadAsync(BinaryData.FromString("other"));
+        // The token at the end of the source is lost in the fragment, so reading has to work without it.
+        await container.SetAccessPolicyAsync(PublicAccessType.Blob);
+        var sas = new Azure.Storage.Files.DataLake.DataLakeFileSystemClient(container.Uri, storage.Credential)
+            .GenerateSasUri(DataLakeFileSystemSasPermissions.All, Soon).Query;
+
+        Assert.Equal(400, (await SendAsync("PUT", $"{container.Uri}/copy{sas}", ("x-ms-copy-source", $"{container.Uri}/{name}"))).Status);
+        Assert.Equal(400, (await SendAsync("PUT", $"{container.Uri}/moved{sas}", ("x-ms-rename-source", $"/{container.Name}/{name}{sas}"))).Status);
+        Assert.Equal(["a", "a/b"], (await container.GetBlobsAsync().ToListAsync()).Select(blob => blob.Name));
+
+        await container.GetBlobClient(name).UploadAsync(BinaryData.FromString("named"));
+        var source = $"/{container.Name}/{Uri.EscapeDataString(name)}{sas}";
+        Assert.Equal(201, (await SendAsync("PUT", $"{container.Uri}/moved{sas}", ("x-ms-rename-source", source))).Status);
+        Assert.Equal("named", (await container.GetBlobClient("moved").DownloadContentAsync()).Value.Content.ToString());
+    }
+
     [Fact]
     public async Task A_signature_for_a_file_does_not_move_a_directory()
     {

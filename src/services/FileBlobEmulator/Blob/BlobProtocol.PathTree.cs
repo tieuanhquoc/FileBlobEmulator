@@ -139,23 +139,25 @@ public sealed partial class BlobProtocol
     /// <summary>The path to move. The client needs the permission to move it there.</summary>
     private async Task<(StorageRequest Source, string Path)> OpenMoveSourceAsync(StorageRequest request, Grant grant)
     {
-        var text = request.Header(PathHeaders.RenameSource);
-        if (string.IsNullOrEmpty(text) || !text.StartsWith('/') || text.Contains('\\') || text.Contains('#'))
-            throw StorageException.InvalidHeader(PathHeaders.RenameSource, text);
+        var address = await MoveSourceAddressAsync(request);
+        var source = await request.Http.RequestServices.GetRequiredService<StorageDispatcher>()
+            .AuthorizeSourceAsync(request, grant, address, MoveSources, isPath: true);
+        if (source.Resource is null || source.HasQuery("snapshot") || source.HasQuery("versionid"))
+            throw StorageException.InvalidHeader(PathHeaders.RenameSource, request.Header(PathHeaders.RenameSource));
+        return (source, RequiredPath(source));
+    }
 
-        if (!Uri.TryCreate(text, UriKind.Relative, out var relative))
+    /// <summary>The header has only the path of the source, which is always on this server.</summary>
+    private async Task<string> MoveSourceAddressAsync(StorageRequest request)
+    {
+        var text = request.Header(PathHeaders.RenameSource)!;
+        if (!text.StartsWith('/'))
             throw StorageException.InvalidHeader(PathHeaders.RenameSource, text);
-
-        text = "/" + relative.GetComponents(UriComponents.PathAndQuery, UriFormat.UriEscaped).TrimStart('/');
         // It should start with the file system. The SDK for Go sends the path of its URL, and here that starts with the account.
         if (!request.IsHostStyle && text.StartsWith($"/{request.Account}/", StringComparison.Ordinal) &&
             await storage.Database.ReadAsync(db => db.FindContainer(request.Account)) is null)
             text = text[(request.Account.Length + 1)..];
-        var source = await request.Http.RequestServices.GetRequiredService<StorageDispatcher>()
-            .AuthorizeSourceAsync(request, grant, request.Endpoint + text, MoveSources, isPath: true);
-        if (source.Resource is null || source.HasQuery("snapshot") || source.HasQuery("versionid"))
-            throw StorageException.InvalidHeader(PathHeaders.RenameSource, text);
-        return (source, RequiredPath(source));
+        return request.Endpoint + text;
     }
 
     /// <summary>Checks the destination and removes the file or empty directory that is there.</summary>

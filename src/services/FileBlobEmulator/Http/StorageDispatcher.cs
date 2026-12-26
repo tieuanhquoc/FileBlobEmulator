@@ -111,7 +111,8 @@ public sealed class StorageDispatcher(
     public async Task<StorageRequest> AuthorizeSourceAsync(
         StorageRequest request, Grant grant, string url, IReadOnlyDictionary<ServiceKind, Operation> sources, bool isPath = false)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        // A name with # or \ that is not encoded would mean another source than the client named.
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Fragment.Length > 0 || url.Contains('\\', StringComparison.Ordinal))
             throw StorageException.InvalidHeader("x-ms-copy-source", url);
         // Only this server is a valid source. Fetching any URL a client names would let it reach internal services.
         if (FindService(uri, request) is not { } kind || !sources.TryGetValue(kind, out var read))
