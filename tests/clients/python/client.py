@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 
 from azure.data.tables import EdmType, EntityProperty, TableServiceClient
 from azure.storage.blob import BlobSasPermissions, BlobServiceClient, generate_blob_sas
+from azure.storage.filedatalake import DataLakeServiceClient
+from azure.storage.fileshare import ShareClient
 from azure.storage.queue import QueueClient
 
 connection = os.environ["STORAGE_CONNECTION"]
@@ -58,6 +60,25 @@ table.upsert_entity({"PartitionKey": "VN", "RowKey": "it's 1", "Total": 3.0, "Bi
 found = list(table.query_entities("PartitionKey eq 'VN' and Big gt 9007199254740992L"))
 check("table query and types", len(found) == 1 and isinstance(found[0]["Total"], float) and found[0]["Big"].value == big and found[0]["Paid"] is True)
 tables.delete_table(f"python{run}")
+
+share = ShareClient.from_connection_string(connection, f"python-{run}")
+share.create_share()
+directory = share.create_directory("thư mục")
+file = directory.upload_file("Hóa đơn #1 100%.txt", large, max_concurrency=4)
+check("20 MB in a file share", file.download_file().readall() == large)
+file.rename_file("moved.txt")
+check("file share is listed after a rename", [item.name for item in share.list_directories_and_files()] == ["thư mục", "moved.txt"])
+share.delete_share()
+
+# A connection string without an address for Data Lake would lead to Azure. It is served by the port for blobs.
+lakes = DataLakeServiceClient(service.url, credential=service.credential.account_key)
+lake = lakes.create_file_system(f"python-lake-{run}")
+lake.get_file_client("thư mục/Hóa đơn #1 100%.txt").upload_data(large, overwrite=True, chunk_size=4 << 20)
+lake.get_directory_client("thư mục").rename_directory(f"{lake.file_system_name}/moved")
+paths = [item.name for item in lake.get_paths()]
+check("Data Lake directory is renamed", paths == ["moved", "moved/Hóa đơn #1 100%.txt"])
+check("Data Lake file is a blob", service.get_blob_client(lake.file_system_name, paths[1]).download_blob().readall() == large)
+lake.delete_file_system()
 
 shared = service.get_container_client("clients-shared")
 if not shared.exists():

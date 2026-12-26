@@ -1,6 +1,6 @@
 # Agent guide
 
-An emulator for Azure Blob, Queue and Table Storage in ASP.NET Core, built as an alternative to Azurite that does not lose data.
+An emulator for Azure Storage (blobs, Data Lake Gen2, file shares, queues, tables) in ASP.NET Core, built as an alternative to Azurite that does not lose data.
 Build, run, settings and supported features: see `README.md`.
 
 ## Where to look, in order
@@ -26,6 +26,10 @@ The server is `src/services/FileBlobEmulator`. Every request takes the same way:
 | Databases: writer thread, readers, one dialect per database, lock against a second server | `src/services/FileBlobEmulator/Storage/Metadata/` |
 | Database tables | `src/services/FileBlobEmulator/Storage/Metadata/Schema.cs` |
 | Blob service, one part per group of operations | `src/services/FileBlobEmulator/Blob/` |
+| Data Lake Gen2, on the blob port and the tables of blobs | `src/services/FileBlobEmulator/Blob/` in `BlobProtocol.Path*.cs`, `PathAccess.cs`, `PathScan.cs` |
+| Replacing and deleting blobs with versions, soft delete and legal hold | `src/services/FileBlobEmulator/Blob/BlobRetention.cs` |
+| Port of the static website | `src/services/FileBlobEmulator/Blob/WebsiteEndpoint.cs` |
+| File share service | `src/services/FileBlobEmulator/Share/` |
 | Queue service | `src/services/FileBlobEmulator/Queue/` |
 | Table service, `$filter`, typed values | `src/services/FileBlobEmulator/Table/` |
 | Port of the web page: signing in, SAS links, passing requests on to the services | `src/services/FileBlobEmulator/Ui/` |
@@ -65,7 +69,7 @@ CI runs CodeQL, a build where every warning is an error, the tests of the web pa
 - Order of a write: content to disk or S3, then the database transaction, then the reply. Never reply earlier.
 - Content is never changed. A file or object is deleted only after the transaction that removed its last reference.
 - When it is unknown whether a commit took effect, keep the content and report an error. Never guess.
-- Do not add a job that scans for unused content and deletes it. That is how Azurite lost data. `UncommittedBlockCleanup` is the only job that deletes, by age, and only blocks that were never committed.
+- Do not add a job that scans for unused content and deletes it. That is how Azurite lost data. `ExpiredDataCleanup` is the only job that deletes, and only what has a time of its own: blocks that were never committed, soft-deleted data and blobs with an expiry.
 - `EdmType` numbers, ETag ticks, the tables in `Schema.cs` and the keys of `KeyCodec` are stored. Changing them needs a migration for every database.
 
 ## Things that are easy to get wrong
@@ -74,7 +78,12 @@ CI runs CodeQL, a build where every warning is an error, the tests of the web pa
 - A path that works with curl can still fail with an SDK. SDKs sign the encoded URL and depend on headers. Test with an SDK.
 - An operation needs an entry in the operation table of its service. The SAS letters and object types there decide who may call it.
 - Only `RequestAuthenticator` decides about access. For a request inside another one, such as a copy source or a part of a batch, pass it the outer `Grant` instead of skipping the check.
-- Unsupported headers that change the meaning of a request are refused. Add support or keep refusing, never ignore them.
+- An `x-ms-` header that is not in `KnownHeaders.cs` or in the `Accepts` of its route is refused. Add one only together with the code that acts on it.
+- Resolve what a request is about before `RequestAuthenticator` checks it. `/account/name` means a blob in `$root`, see `StorageRequest.AddressRootBlob`.
+- A SAS field that limits access and is not enforced belongs in `SasToken.UnsupportedLimits`, so that the token is refused.
+- `StorageRequest.Header` treats an empty header as missing. Use `SentHeader` only where empty means to clear what is stored.
+- A table that refers to chunks has to be in `ChunkReferences.cs`. Otherwise content that is still in use can be deleted.
+- Every replacement and deletion of a blob goes through `BlobRetention`. Rows whose `snapshot` starts with `~` and a letter are kept ones, see `BlobKeys`.
 - Keys sort by UTF-8 bytes in every database. Use `Utf8Order` when comparing them in memory.
 - SQL is written once in the form of SQLite (`?1`, `LIMIT`) and translated by `SqlDialect`. Quote names that are keywords somewhere, such as `"key"` and `"offset"`.
 - The function given to `WriteAsync` can run twice, because a rejected batch is repeated one change at a time. It must not have effects outside the database.

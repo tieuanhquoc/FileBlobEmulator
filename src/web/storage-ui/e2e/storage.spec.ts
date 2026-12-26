@@ -6,6 +6,10 @@ import { expect, signIn, StorageServer, test } from "./server";
 /** The row with exactly this text in one of its cells. */
 const row = (page: Page, text: string) => page.getByRole("row").filter({ has: page.getByText(text, { exact: true }) });
 
+/** The page asks for one blob by listing its name. "networkidle" would do as well, but sometimes it never comes. */
+const blobIsLoaded = (page: Page, name: string) =>
+    page.waitForResponse((response) => response.url().includes(`prefix=${name}`) && response.request().method() === "GET");
+
 const deleteSelected = (page: Page) => page.getByRole("toolbar", { name: "Selected rows" }).getByRole("button", { name: "Delete" }).click();
 
 test.describe("signing in", () => {
@@ -338,10 +342,13 @@ test.describe("blobs", () => {
         // The page loads the blob again after the first try. That must not make the second one succeed.
         for (let attempt = 0; attempt < 2; attempt++) {
             const refused = page.waitForResponse((response) => response.url().includes("comp=metadata") && response.request().method() === "PUT");
+            const reloaded = blobIsLoaded(page, "a.txt");
             await dialog.getByRole("button", { name: "Save" }).click();
             expect((await refused).status()).toBe(412);
             await expect(page.getByRole("alert")).toContainText("changed meanwhile");
-            await page.waitForLoadState("networkidle");
+            await reloaded;
+            // The panel behind the dialog shows what was loaded.
+            await expect(page.getByText("theirs", { exact: true })).toBeVisible();
         }
         const answer = await server.send("HEAD", `blob/${server.account}/${name}/a.txt`);
         expect(answer.headers.get("x-ms-meta-theirs")).toBe("1");
@@ -363,10 +370,11 @@ test.describe("blobs", () => {
         // Metadata is saved by the first try. The second one must go on from there and still refuse the tags.
         for (let attempt = 0; attempt < 2; attempt++) {
             const compared = page.waitForResponse((response) => response.url().includes("comp=tags") && response.request().method() === "GET");
+            const reloaded = blobIsLoaded(page, "a.txt");
             await dialog.getByRole("button", { name: "Save" }).click();
             await compared;
             // Everything after the comparison: saving, if that is what happens, and loading the blob again.
-            await page.waitForLoadState("networkidle");
+            await reloaded;
             await page.waitForTimeout(500);
             await expect(page.getByRole("alert")).toContainText("changed meanwhile");
         }

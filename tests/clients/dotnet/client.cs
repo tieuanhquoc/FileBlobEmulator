@@ -1,11 +1,15 @@
 #:property PublishAot=false
 #:package Azure.Data.Tables@12.13.0
 #:package Azure.Storage.Blobs@12.30.2
+#:package Azure.Storage.Files.DataLake@12.28.1
+#:package Azure.Storage.Files.Shares@12.28.1
 #:package Azure.Storage.Queues@12.28.2
 using System.Net;
 using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
+using Azure.Storage.Files.DataLake;
+using Azure.Storage.Files.Shares;
 using Azure.Storage.Queues;
 using Azure.Storage.Sas;
 
@@ -56,6 +60,35 @@ await table.UpsertEntityAsync(new TableEntity("VN", "it's 1") { ["Total"] = 3.0,
 var found = await table.QueryAsync<TableEntity>("PartitionKey eq 'VN' and Big gt 9007199254740992L").ToListAsync();
 Check("table query and types", found is [{ } entity] && entity["Total"] is 3.0 && entity["Big"] is 9007199254740993L && entity["Paid"] is true);
 await table.DeleteAsync();
+
+var share = new ShareClient(connection, "dotnet-" + id);
+await share.CreateAsync();
+var directory = share.GetDirectoryClient("thư mục");
+await directory.CreateAsync();
+var file = directory.GetFileClient("Hóa đơn #1 100%.txt");
+await file.CreateAsync(large.Length);
+await file.UploadAsync(new MemoryStream(large));
+using (var copy = new MemoryStream())
+{
+    await (await file.DownloadAsync()).Value.Content.CopyToAsync(copy);
+    Check("20 MB in a file share", copy.ToArray().AsSpan().SequenceEqual(large));
+}
+await file.RenameAsync("moved.txt");
+var entries = new List<string>();
+await foreach (var item in share.GetRootDirectoryClient().GetFilesAndDirectoriesAsync()) entries.Add(item.Name);
+Check("file share is listed after a rename", entries is ["thư mục", "moved.txt"]);
+await share.DeleteAsync();
+
+var lake = new DataLakeServiceClient(connection).GetFileSystemClient("dotnet-lake-" + id);
+await lake.CreateAsync();
+var report = lake.GetFileClient("thư mục/Hóa đơn #1 100%.txt");
+await report.UploadAsync(new MemoryStream(large), overwrite: true);
+await lake.GetDirectoryClient("thư mục").RenameAsync("moved");
+var paths = new List<string>();
+await foreach (var item in lake.GetPathsAsync(new Azure.Storage.Files.DataLake.Models.DataLakeGetPathsOptions { Recursive = true })) paths.Add(item.Name);
+Check("Data Lake directory is renamed", paths is ["moved", "moved/Hóa đơn #1 100%.txt"]);
+Check("Data Lake file is a blob", (await service.GetBlobContainerClient(lake.Name).GetBlobClient(paths[1]).DownloadContentAsync()).Value.Content.ToMemory().Span.SequenceEqual(large));
+await lake.DeleteAsync();
 
 var shared = service.GetBlobContainerClient("clients-shared");
 await shared.CreateIfNotExistsAsync();

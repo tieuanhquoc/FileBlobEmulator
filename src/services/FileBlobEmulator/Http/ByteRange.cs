@@ -16,16 +16,25 @@ internal readonly record struct ByteRange(long Start, long? End)
     {
         if (string.IsNullOrEmpty(text))
             return null;
-        if (!text.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
-            throw StorageException.InvalidHeader(name, text);
+        return TryParse(text, out var range) ? range : throw StorageException.InvalidHeader(name, text);
+    }
+
+    /// <summary>Reads the one form of a range that the storage protocol knows.</summary>
+    public static bool TryParse(string? text, out ByteRange range)
+    {
+        range = default;
+        if (text?.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase) != true)
+            return false;
         var parts = text["bytes=".Length..].Split('-');
         if (parts.Length != 2 || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var start))
-            throw StorageException.InvalidHeader(name, text);
+            return false;
+        range = new ByteRange(start, null);
         if (parts[1].Length == 0)
-            return new ByteRange(start, null);
-        return long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var end) && end >= start
-            ? new ByteRange(start, end)
-            : throw StorageException.InvalidHeader(name, text);
+            return true;
+        if (!long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var end) || end < start)
+            return false;
+        range = new ByteRange(start, end);
+        return true;
     }
 
     /// <summary>First offset and length within content of the given size.</summary>

@@ -7,7 +7,7 @@ cd "$(dirname "$0")" || exit 1
 key="Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 host="http://127.0.0.1"
 account="devstoreaccount1"
-export STORAGE_CONNECTION="${STORAGE_CONNECTION:-DefaultEndpointsProtocol=http;AccountName=$account;AccountKey=$key;BlobEndpoint=$host:10000/$account;QueueEndpoint=$host:10001/$account;TableEndpoint=$host:10002/$account;}"
+export STORAGE_CONNECTION="${STORAGE_CONNECTION:-DefaultEndpointsProtocol=http;AccountName=$account;AccountKey=$key;BlobEndpoint=$host:10000/$account;QueueEndpoint=$host:10001/$account;TableEndpoint=$host:10002/$account;FileEndpoint=$host:10004/$account;}"
 
 dotnet_client() { (cd dotnet && dotnet run client.cs); }
 python_client() { (cd python && { [ -d .venv ] || python3 -m venv .venv; } && .venv/bin/pip install -q --disable-pip-version-check -r requirements.txt && .venv/bin/python client.py); }

@@ -23,8 +23,7 @@ public sealed class DurabilityTests
         {
             var container = Client(server).GetBlobContainerClient("kill");
             var writers = Enumerable.Range(0, parallelWriters).Select(writer => Task.Run(() => WriteUntilKilledAsync(container, round, writer, acknowledged))).ToList();
-            await Task.Delay(Random.Shared.Next(200, 900));
-            await server.KillAsync();
+            await server.KillDuringWorkAsync(() => acknowledged.Count, 20);
             await Task.WhenAll(writers);
             await server.StartAgainAsync();
         }

@@ -19,6 +19,10 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/sas"
+	datalake "github.com/Azure/azure-sdk-for-go/sdk/storage/azdatalake/directory"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azdatalake/filesystem"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azfile/directory"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azfile/share"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azqueue"
 )
 
@@ -117,6 +121,9 @@ func main() {
 	check("table types", back.Properties["Total"] == 3.5 && back.Properties["Big"] == aztables.EDMInt64(9007199254740993) && back.Properties["Paid"] == true)
 	must(table.Delete(ctx, nil))
 
+	checkShare(connection, name, large)
+	checkLake(connection, service, name, large)
+
 	if _, err := service.CreateContainer(ctx, "clients-shared", nil); err != nil && !bloberror.HasCode(err, bloberror.ContainerAlreadyExists) {
 		must(0, err)
 	}
@@ -131,4 +138,38 @@ func main() {
 		writers = append(writers, writer)
 	}
 	fmt.Println("  ok reads what was written by", strings.Join(writers, ", "))
+}
+
+func checkShare(connection, name string, large []byte) {
+	files := must(share.NewClientFromConnectionString(connection, name, nil))
+	must(files.Create(ctx, nil))
+	folder := files.NewDirectoryClient("thư mục")
+	must(folder.Create(ctx, nil))
+	file := folder.NewFileClient("Hóa đơn #1 100%.txt")
+	must(file.Create(ctx, int64(len(large)), nil))
+	must(0, file.UploadBuffer(ctx, large, nil))
+	back := make([]byte, len(large))
+	must(file.DownloadBuffer(ctx, back, nil))
+	check("20 MB in a file share", bytes.Equal(back, large))
+	must(file.Rename(ctx, "moved.txt", nil))
+	page := must(files.NewRootDirectoryClient().NewListFilesAndDirectoriesPager(&directory.ListFilesAndDirectoriesOptions{}).NextPage(ctx)).Segment
+	check("file share is listed after a rename", len(page.Files) == 1 && *page.Files[0].Name == "moved.txt" && len(page.Directories) == 1)
+	must(files.Delete(ctx, nil))
+}
+
+func checkLake(connection string, service *azblob.Client, name string, large []byte) {
+	name = strings.Replace(name, "go-", "go-lake-", 1)
+	lake := must(filesystem.NewClientFromConnectionString(connection, name, nil))
+	must(lake.Create(ctx, nil))
+	report := lake.NewFileClient("thư mục/Hóa đơn #1 100%.txt")
+	must(report.Create(ctx, nil))
+	must(0, report.UploadBuffer(ctx, large, nil))
+	must(lake.NewDirectoryClient("thư mục").Rename(ctx, "moved", &datalake.RenameOptions{}))
+	var paths []string
+	for _, item := range must(lake.NewListPathsPager(true, nil).NextPage(ctx)).Paths {
+		paths = append(paths, *item.Name)
+	}
+	check("Data Lake directory is renamed", strings.Join(paths, ",") == "moved,moved/Hóa đơn #1 100%.txt")
+	check("Data Lake file is a blob", bytes.Equal(read(service.ServiceClient().NewContainerClient(name), paths[1]), large))
+	must(lake.Delete(ctx, nil))
 }

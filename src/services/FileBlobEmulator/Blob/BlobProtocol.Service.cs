@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Xml.Linq;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
+using static FileBlobEmulator.Http.LeaseProtocol;
 using static FileBlobEmulator.Http.ProtocolParts;
 
 namespace FileBlobEmulator.Blob;
@@ -24,15 +25,20 @@ public sealed partial class BlobProtocol
         var prefix = request.Query("prefix") ?? "";
         var marker = request.Query("marker") ?? "";
         var limit = MaxResults(request);
-        var withMetadata = Includes(request).Contains("metadata", StringComparer.OrdinalIgnoreCase);
-        var rows = await storage.Database.ReadAsync(db => db.ContainersAfter(prefix, marker, limit + 1));
+        // No container is hidden for belonging to the system.
+        var includes = Includes(request, "metadata", "deleted", "system");
+        var withMetadata = includes.Contains("metadata");
+        var rows = await storage.Database.ReadAsync(db => db.ContainersAfter(prefix, marker, includes.Contains("deleted"), request.Now, limit + 1));
         var more = rows.Count > limit;
         await XmlBody.WriteAsync(request.Http, 200, new XElement("EnumerationResults",
             new XAttribute("ServiceEndpoint", request.Endpoint + "/"),
             Optional("Prefix", prefix), Optional("Marker", marker), new XElement("MaxResults", limit),
             new XElement("Containers", rows.Take(limit).Select(row => new XElement("Container",
-                new XElement("Name", row.Name),
+                new XElement("Name", row.DisplayName),
+                row.Expires is null ? null : new XElement("Deleted", "true"),
+                Optional("Version", row.DeletedVersion),
                 new XElement("Properties",
+                    row.Expires is null ? null : DeletedXml(row.Deleted, row.Expires.Value, request.Now),
                     new XElement("Last-Modified", XmlBody.Rfc1123(row.LastModified)),
                     new XElement("Etag", row.ETag),
                     LeaseXml(row.Lease, request.Now),
@@ -40,27 +46,6 @@ public sealed partial class BlobProtocol
                     new XElement("HasImmutabilityPolicy", "false"), new XElement("HasLegalHold", "false")),
                 withMetadata ? MetadataXml(row.Metadata) : null))),
             new XElement("NextMarker", more ? rows[limit - 1].Name : "")));
-    }
-
-    private async Task GetUserDelegationKey(StorageRequest request, Grant grant)
-    {
-        var body = await XmlBody.ReadAsync(request);
-        var start = SasToken.Date(body?.Element("Start")?.Value, "Start") ?? request.Now;
-        var expiry = SasToken.Date(body?.Element("Expiry")?.Value, "Expiry") ?? throw StorageException.InvalidXml("Expiry is required.");
-        if (expiry <= start || expiry > request.Now.AddDays(7).AddMinutes(5))
-            throw StorageException.InvalidXml("Expiry must be after Start and at most seven days from now.");
-
-        var identity = grant.Bearer!;
-        var (from, to) = (Seconds(start), Seconds(expiry));
-        var version = request.Header("x-ms-version") ?? "2025-11-05";
-        var key = authenticator.DelegationKey(identity.ObjectId, identity.TenantId, from, to, "b", version);
-        await XmlBody.WriteAsync(request.Http, 200, new XElement("UserDelegationKey",
-            new XElement("SignedOid", identity.ObjectId), new XElement("SignedTid", identity.TenantId),
-            new XElement("SignedStart", from), new XElement("SignedExpiry", to),
-            new XElement("SignedService", "b"), new XElement("SignedVersion", version),
-            new XElement("Value", Convert.ToBase64String(key))));
-
-        static string Seconds(DateTimeOffset time) => time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
     }
 
     private async Task FindBlobsByTags(StorageRequest request, Grant grant)
@@ -82,23 +67,4 @@ public sealed partial class BlobProtocol
                 NameXml("Name", match.Name), new XElement("ContainerName", match.Container), BlobTags.ToXml(match.Tags)))),
             new XElement("NextMarker", next)));
     }
-
-    private static IEnumerable<XElement> LeaseXml(Lease? lease, DateTimeOffset now)
-    {
-        var (status, state, duration) = LeaseText(lease, now);
-        yield return new XElement("LeaseStatus", status);
-        yield return new XElement("LeaseState", state);
-        if (duration is not null)
-            yield return new XElement("LeaseDuration", duration);
-    }
-
-    private static (string Status, string State, string? Duration) LeaseText(Lease? lease, DateTimeOffset now) =>
-        Lease.StateOf(lease, now) switch
-        {
-            LeaseState.Leased => ("locked", "leased", lease!.Seconds == -1 ? "infinite" : "fixed"),
-            LeaseState.Breaking => ("locked", "breaking", null),
-            LeaseState.Broken => ("unlocked", "broken", null),
-            LeaseState.Expired => ("unlocked", "expired", null),
-            _ => ("unlocked", "available", null)
-        };
 }

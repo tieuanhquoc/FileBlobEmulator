@@ -46,8 +46,8 @@ public sealed class StorageEngine : IAsyncDisposable
             CheckIdentity(state, dialect, content, contentId, await opened.HasContentAsync());
 
             // Nothing was changed up to here.
-            dialect.PrepareSchema(state.Version);
             var clock = new StoreClock();
+            PrepareSchema(dialect, state.Version, clock, logger);
             database = new MetadataDatabase(dialect, clock, loggers.CreateLogger<MetadataDatabase>(), lost);
             await content.PrepareAsync(await GetStoreIdAsync(database));
             var metadata = database;
@@ -77,6 +77,26 @@ public sealed class StorageEngine : IAsyncDisposable
         await Database.DisposeAsync();
         await _content.DisposeAsync();
         _directory?.Dispose();
+    }
+
+    /// <summary>
+    /// Creates or upgrades the tables. An upgrade takes the right to write first. Otherwise a server that is refused
+    /// afterwards would have upgraded the store under the older server that uses it, which could not start again.
+    /// </summary>
+    private static void PrepareSchema(SqlDialect dialect, long version, StoreClock clock, ILogger logger)
+    {
+        // The lock on the data directory protects a local file already, and a new store has nobody to protect.
+        if (!dialect.IsRemote || version == 0 || version >= Schema.Version)
+        {
+            dialect.PrepareSchema(version);
+            return;
+        }
+
+        var lease = new WriterLease(dialect, clock, logger);
+        using var db = new WriteDb(dialect.Connect(forWriting: true), dialect);
+        lease.Acquire(db);
+        dialect.PrepareSchema(version);
+        lease.Release(db);
     }
 
     /// <summary>First contact with a database or a content store, which may still be starting.</summary>

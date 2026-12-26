@@ -37,6 +37,23 @@ az storage entity insert --table-name "cli$run" --entity PartitionKey=VN RowKey=
 check "table query" "$(az storage entity query --table-name "cli$run" --filter "PartitionKey eq 'VN' and Total gt 2.5" --query 'items[].Total' --output tsv)" "3.0"
 az storage table delete --name "cli$run" --output none
 
+az storage share create --name "cli-$run" --output none
+az storage directory create --share-name "cli-$run" --name "thư mục" --output none
+az storage file upload --share-name "cli-$run" --path "$name" --source "$file" --no-progress --output none
+az storage file download --share-name "cli-$run" --path "$name" --dest "$file.share" --no-progress --output none
+check "file share content" "$(cat "$file.share")" "xin chào"
+check "file share list" "$(az storage file list --share-name "cli-$run" --path "thư mục" --query '[].name' --output tsv)" "${name#*/}"
+az storage share delete --name "cli-$run" --output none
+
+# Data Lake is served by the port for blobs, and these commands take its address only as an option.
+lake() { env -u AZURE_STORAGE_CONNECTION_STRING az storage fs "$@" --account-name "$(part AccountName)" --account-key "$(part AccountKey)" --blob-endpoint "$(part BlobEndpoint)"; }
+part() { printf '%s' "$STORAGE_CONNECTION" | tr ';' '\n' | sed -n "s/^$1=//p"; }
+lake create --name "cli-lake-$run" --output none
+lake file upload --file-system "cli-lake-$run" --path "$name" --source "$file" --output none
+lake directory move --file-system "cli-lake-$run" --name "thư mục" --new-directory "cli-lake-$run/moved" --output none
+check "Data Lake directory is renamed" "$(lake file list --file-system "cli-lake-$run" --query '[].name' --output tsv | tail -1)" "moved/${name#*/}"
+lake delete --name "cli-lake-$run" --yes --output none
+
 # Last one in run.sh, so it also removes the container that the clients share.
 writers="$(az storage blob list --container-name clients-shared --query '[].name' --output tsv 2>/dev/null || true)"
 for blob in $writers; do

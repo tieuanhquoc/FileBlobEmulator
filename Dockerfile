@@ -9,7 +9,7 @@ RUN pnpm build
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine AS base
 WORKDIR /app
-EXPOSE 10000 10001 10002 10003
+EXPOSE 10000 10001 10002 10003 10004 10005
 
 # Update Alpine packages to get latest security fixes for BusyBox
 # krb5-libs: the drivers of PostgreSQL and SQL Server look for it, and print an error without it.

@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { odata, TableClient } from "@azure/data-tables";
 import { BlobSASPermissions, BlobServiceClient } from "@azure/storage-blob";
+import { DataLakeServiceClient } from "@azure/storage-file-datalake";
+import { ShareServiceClient } from "@azure/storage-file-share";
 import { QueueClient } from "@azure/storage-queue";
 
 const connection = process.env.STORAGE_CONNECTION;
@@ -49,6 +51,28 @@ const found = [];
 for await (const entity of table.listEntities({ queryOptions: { filter: odata`PartitionKey eq ${"VN"} and Big gt ${9007199254740992n}` } })) found.push(entity);
 check("table query and types", found.length === 1 && found[0].Total === 3 && found[0].Big === 9007199254740993n && found[0].Paid === true);
 await table.deleteTable();
+
+const share = ShareServiceClient.fromConnectionString(connection).getShareClient(`node-${run}`);
+await share.create();
+const { directoryClient } = await share.createDirectory("thư mục");
+const file = directoryClient.getFileClient("Hóa đơn #1 100%.txt");
+await file.uploadData(large, { rangeSize: 4 << 20, concurrency: 4 });
+check("20 MB in a file share", large.equals(await file.downloadToBuffer()));
+// Nothing is renamed, here and below. These SDKs drop the account from an address such as 127.0.0.1:10004/devstoreaccount1.
+const entries = [];
+for await (const { name } of directoryClient.listFilesAndDirectories()) entries.push(name);
+check("file share is listed", entries.length === 1 && entries[0] === file.name);
+await share.delete();
+
+// Data Lake is served by the port for blobs.
+const lake = new DataLakeServiceClient(service.url, service.credential).getFileSystemClient(`node-lake-${run}`);
+await lake.create();
+await lake.getFileClient("thư mục/Hóa đơn #1 100%.txt").upload(large, { chunkSize: 4 << 20, singleUploadThreshold: 4 << 20 });
+const paths = [];
+for await (const { name } of lake.listPaths({ recursive: true })) paths.push(name);
+check("Data Lake paths", paths.join() === "thư mục,thư mục/Hóa đơn #1 100%.txt");
+check("Data Lake file is a blob", large.equals(await service.getContainerClient(lake.name).getBlobClient(paths[1]).downloadToBuffer()));
+await lake.delete();
 
 const shared = service.getContainerClient("clients-shared");
 await shared.createIfNotExists();

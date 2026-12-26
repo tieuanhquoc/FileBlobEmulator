@@ -12,9 +12,21 @@ public sealed record Conditions(
 
     public bool RequiresAbsence => string.Equals(IfNoneMatch, "*", StringComparison.Ordinal);
 
+    // Operations on tags have names of their own for the conditions on the blob. Both forms mean the same here.
     public static Conditions FromRequest(StorageRequest request) => new(
-        Value(request, "If-Match"), Value(request, "If-None-Match"),
-        request.DateHeader("If-Modified-Since"), request.DateHeader("If-Unmodified-Since"), Value(request, "x-ms-if-tags"));
+        Value(request, OneOf(request, "If-Match", "x-ms-blob-if-match")),
+        Value(request, OneOf(request, "If-None-Match", "x-ms-blob-if-none-match")),
+        request.DateHeader(OneOf(request, "If-Modified-Since", "x-ms-blob-if-modified-since")),
+        request.DateHeader(OneOf(request, "If-Unmodified-Since", "x-ms-blob-if-unmodified-since")),
+        Value(request, "x-ms-if-tags"));
+
+    private static string OneOf(StorageRequest request, string name, string blobName)
+    {
+        if (Value(request, blobName) is not { } value)
+            return name;
+        // Checking only one of two conditions would report success for something the client ruled out.
+        return Value(request, name) is null ? blobName : throw StorageException.InvalidHeader(blobName, value);
+    }
 
     public static Conditions FromSource(StorageRequest request) => new(
         Value(request, "x-ms-source-if-match"), Value(request, "x-ms-source-if-none-match"),

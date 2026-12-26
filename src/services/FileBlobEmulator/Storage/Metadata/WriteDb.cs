@@ -52,18 +52,8 @@ public sealed class WriteDb(DbConnection connection, SqlDialect dialect) : Db(co
     {
         foreach (var id in candidates.Distinct(StringComparer.Ordinal))
         {
-            Execute(
-                """
-                INSERT INTO pending_deletes(chunk_id) SELECT id FROM chunks WHERE id = ?1
-                  AND NOT EXISTS (SELECT 1 FROM extents WHERE chunk_id = ?1)
-                  AND NOT EXISTS (SELECT 1 FROM blocks WHERE chunk_id = ?1)
-                """, id);
-            Execute(
-                """
-                DELETE FROM chunks WHERE id = ?1
-                  AND NOT EXISTS (SELECT 1 FROM extents WHERE chunk_id = ?1)
-                  AND NOT EXISTS (SELECT 1 FROM blocks WHERE chunk_id = ?1)
-                """, id);
+            Execute("INSERT INTO pending_deletes(chunk_id) SELECT id FROM chunks WHERE id = ?1 AND " + ChunkReferences.None, id);
+            Execute("DELETE FROM chunks WHERE id = ?1 AND " + ChunkReferences.None, id);
             HasReleased = true;
         }
     }

@@ -36,7 +36,7 @@ export class StorageServer {
 
     async start(): Promise<void> {
         this.directory = await mkdtemp(join(tmpdir(), "storage-ui-"));
-        const [blob, queue, table, ui] = await freePorts(4);
+        const [blob, queue, table, ui, file, web] = await freePorts(6);
         this.blobPort = blob!;
         this.url = `http://localhost:${ui}`;
         this.environment = {
@@ -47,7 +47,9 @@ export class StorageServer {
             BLOB_PORTS: String(blob),
             QUEUE_PORTS: String(queue),
             TABLE_PORTS: String(table),
+            FILE_PORTS: String(file),
             UI_PORT: String(ui),
+            WEB_PORT: String(web),
         };
         await this.run();
     }

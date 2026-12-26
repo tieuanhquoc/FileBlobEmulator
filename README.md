@@ -4,11 +4,11 @@
 [![Vulnerabilities](https://sonarcloud.io/api/project_badges/measure?project=tieuanhquoc_FileBlobEmulator&metric=vulnerabilities)](https://sonarcloud.io/summary/new_code?id=tieuanhquoc_FileBlobEmulator)
 [![CodeQL Advanced](https://github.com/tieuanhquoc/FileBlobEmulator/actions/workflows/codeql.yml/badge.svg)](https://github.com/tieuanhquoc/FileBlobEmulator/actions/workflows/codeql.yml)
 
-An emulator for Azure Blob, Queue and Table Storage. It speaks the same protocol as Azurite and is built to not lose data:
+An emulator for Azure Storage: blobs, Data Lake Gen2, file shares, queues and tables. It speaks the same protocol as Azurite and is built to not lose data:
 
 - A write is confirmed only after content and metadata are stored, on disk or in S3 and a database server.
 - Committed content is deleted only by the request that removes its last reference. No job looks for unused content.
-- The one thing that expires is blocks that were uploaded but never committed, 7 days after the last block of that blob, as in Azure.
+- Only two things expire: blocks that were uploaded but never committed, 7 days after the last block of that blob as in Azure, and what you gave a time yourself, such as the days of soft delete.
 - Files left over from a crash are moved to `quarantine/`, not deleted. In S3 they stay where they are and `verify` lists them.
 - The server refuses to start when the metadata and the content do not belong together, or when another server uses them.
 
@@ -23,7 +23,7 @@ It is meant for development and tests with one server. Do not expose it to the i
 ```bash
 docker run -d --name storage \
   -p 127.0.0.1:10000:10000 -p 127.0.0.1:10001:10001 -p 127.0.0.1:10002:10002 \
-  -p 127.0.0.1:10003:10003 \
+  -p 127.0.0.1:10003:10003 -p 127.0.0.1:10004:10004 -p 127.0.0.1:10005:10005 \
   -e BLOB_ACCOUNT_NAME=devstoreaccount1 \
   -e BLOB_ACCOUNT_KEY=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw== \
   -v storage-data:/app/blob-data \
@@ -48,10 +48,10 @@ With the account above and the default ports, the short form works in the Azure 
 UseDevelopmentStorage=true
 ```
 
-The long form works everywhere. It is needed for another account, other ports and the SDK for Go:
+The long form works everywhere. It is needed for file shares, another account, other ports and the SDK for Go:
 
 ```
-DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=http://127.0.0.1:10000/<name>;QueueEndpoint=http://127.0.0.1:10001/<name>;TableEndpoint=http://127.0.0.1:10002/<name>;
+DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=http://127.0.0.1:10000/<name>;QueueEndpoint=http://127.0.0.1:10001/<name>;TableEndpoint=http://127.0.0.1:10002/<name>;FileEndpoint=http://127.0.0.1:10004/<name>;
 ```
 
 **.NET** (`Azure.Storage.Blobs`)
@@ -86,6 +86,21 @@ await container.getBlockBlobClient("myblob.txt").uploadData(Buffer.from("Hello, 
 ```
 
 The SDK for tables in JavaScript refuses plain HTTP unless it gets `{ allowInsecureConnection: true }`.
+
+**File shares in .NET** (`Azure.Storage.Files.Shares`, or `Microsoft.Azure.Storage.File` for older applications)
+
+```csharp
+using Azure.Storage.Files.Shares;
+
+var share = new ShareClient("<long form>", "myshare");
+await share.CreateIfNotExistsAsync();
+var file = share.GetRootDirectoryClient().GetFileClient("myfile.txt");
+var content = BinaryData.FromString("Hello, World!").ToStream();
+await file.CreateAsync(content.Length);
+await file.UploadAsync(content);
+```
+
+Data Lake has no port of its own. Its SDKs use the address of the blob service, `http://127.0.0.1:10000/<name>`.
 
 **Azure CLI**
 
@@ -127,7 +142,11 @@ All settings are environment variables.
 | `BLOB_PORTS` | Ports of the blob service, comma-separated | `10000` (image: `10000,8080`) |
 | `QUEUE_PORTS` | Ports of the queue service | `10001` |
 | `TABLE_PORTS` | Ports of the table service | `10002` |
+| `FILE_PORTS` | Ports of the file share service | `10004` |
 | `UI_PORT` | Port of the web page, `off` turns it off | `10003` |
+| `WEB_PORT` | Port of the [static website](#static-website), `off` turns it off | `10005` |
+| `BLOB_VERSIONING` | `true` keeps the old version of every blob that is changed or deleted | `false` |
+| `CONTAINER_RETENTION_DAYS` | Days during which a deleted container can be restored, up to 365 | `0` |
 | `LISTEN_ADDRESS` | IP address to listen on | `127.0.0.1` (image: `0.0.0.0`) |
 | `HTTPS_CERT_PATH` | PFX or PEM certificate. When set, all ports use HTTPS | none |
 | `HTTPS_KEY_PATH` | Private key of a PEM certificate | none |
@@ -156,7 +175,9 @@ Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_A
 
 | Service | Supported |
 |---------|-----------|
-| Blob | Block, append and page blobs, ranges, conditions, metadata, index tags, snapshots, leases, copy, tiers, batch, public containers, CORS, stored access policies |
+| Blob | Block, append and page blobs, ranges, conditions, metadata, index tags, snapshots, leases, copy, incremental copy, tiers, batch, public containers, CORS, stored access policies, [versions, soft delete, legal hold, retention and expiry](#protecting-blobs), [static website](#static-website) |
+| Data Lake Gen2 | Directories, append and flush, renaming files and directories, access control lists, on the port of the blob service and with the same data. See [limits](#file-shares-and-data-lake) |
+| File | Shares, directories, files, ranges, snapshots, leases, copy, renaming, SMB properties and permissions, stored access policies. Only the REST API, see [limits](#file-shares-and-data-lake) |
 | Queue | Queues, messages, visibility timeouts, time to live, stored access policies |
 | Table | Tables, entities, `$filter`, `$select`, `$top`, continuation, entity group transactions, stored access policies |
 
@@ -169,15 +190,56 @@ Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_A
 
 Tried on 2026-12-25 against the Docker image with content on disk and SQLite, using [tests/clients](tests/clients):
 
-| Client | Versions (blobs, queues, tables) |
+| Client | Versions (blobs, queues, tables, file shares, Data Lake) |
 |--------|----------|
-| .NET | 12.30.2, 12.28.2, 12.13.0 |
-| Python | 12.31.1, 12.18.2, 12.7.0 |
-| JavaScript | 12.34.0, 12.32.0, 13.3.2 |
-| Go | 1.8.4, 1.0.1, 1.4.2 |
+| .NET | 12.30.2, 12.28.2, 12.13.0, 12.28.1, 12.28.1 |
+| Python | 12.31.1, 12.18.2, 12.7.0, 12.27.1, 12.26.1 |
+| JavaScript | 12.34.0, 12.32.0, 13.3.2, 12.33.0, 12.31.0 |
+| Go | 1.8.4, 1.0.1, 1.4.2, 1.7.2, 1.7.1 |
 | Azure CLI | 2.82.0 |
 
-**Not supported:** file shares, Data Lake (`.dfs`), blob versioning, soft delete, object replication, encryption with customer keys, and copying from another server. Requests that depend on an unsupported header are refused instead of being ignored.
+**Not supported:** mounting shares (SMB, NFS, SFTP), encryption with customer keys and scopes, copying from another server or from a file share to a blob, queries inside blobs, object replication, change feed, and SAS that is limited to one user, an encryption scope, or certain headers or query parameters. An option the server does not know is refused instead of being ignored.
+
+## Protecting Blobs
+
+All of this is off until you turn it on, and the server enforces it: a protected blob can't be changed or deleted, not even with the account key.
+
+| Feature | How to turn it on |
+|---------|-------------------|
+| Soft delete of blobs | Service properties, as in Azure: `az storage blob service-properties delete-policy update --enable true --days-retained 7` |
+| Soft delete of containers | `CONTAINER_RETENTION_DAYS` |
+| Versions | `BLOB_VERSIONING=true` |
+| Legal hold and retention date | For every blob, with the SDK. In Azure the container has to allow it first, here it does not |
+| Expiry | For every blob, with the SDK for Data Lake |
+
+- A legal hold can be taken off again, and so can a retention date that is not locked.
+- With versions, a protected blob can still be overwritten, because the protected version is kept.
+- Deleting a soft-deleted blob permanently is refused. It goes when its days are over.
+- Turning soft delete off does not shorten the time of what is deleted already.
+
+## Static Website
+
+Files in the container `$web` are served to everyone on port 10005, with an index document and an error page:
+
+```bash
+az storage blob service-properties update --static-website true --index-document index.html --404-document 404.html
+az storage blob upload-batch --destination '$web' --source ./dist
+```
+
+- Turning it on creates the container. Its access level has no effect on the website.
+- `/docs/` shows `docs/index.html`. `/docs` is a file name, and the 404 page when there is no such file.
+- CORS rules and metadata do not apply to this port, and it answers only `GET` and `HEAD`.
+
+## File Shares and Data Lake
+
+**File shares** work through the REST API, which is what the SDKs and the Azure CLI use. There is no SMB or NFS, so a share can't be mounted as a drive. Attributes, times and permissions (SDDL) are stored and returned, and nobody is refused because of them. NFS shares, links and soft delete of shares are not supported.
+
+**Data Lake** works on every container, and the same files can be used as blobs.
+
+- Owner, permissions and access control lists are stored and returned. They do not limit anyone.
+- Renaming a directory is one transaction over all names in it, so a very large one takes time. Nothing is moved when something in it is protected or leased.
+- Listing deleted paths is refused.
+- In the SDKs for JavaScript, renaming and moving do not work with addresses that have the account in the path, such as `http://127.0.0.1:10000/<name>`, because these SDKs lose that part. This goes for files in shares too.
 
 ## S3 and Database Servers
 
@@ -247,6 +309,18 @@ Used for content on disk and for SQLite.
 
 ## Upgrading from Earlier Versions
 
+The first start of a version with file shares and Data Lake adds tables and columns to the database. **Earlier versions cannot open the store after that**, so back it up first, see [Data Directory](#data-directory) and [Backup](#backup).
+
+Options that earlier versions ignored are refused now, for example an encryption scope. A client that sends one gets the error `UnsupportedHeader` with the name of the option.
+
+Access is checked more strictly than before:
+
+- A SAS that writes, lists or copies index tags needs the permission for tags (`t`), like in Azure. Public access never shows tags.
+- A blob in the container `$root` can be reached through its short address only with a SAS for `$root`. Before, a SAS for a container with the same name as the blob opened it.
+- Parameters such as `rsct`, which change the headers of a download, only work in a service SAS or user delegation SAS, where they are signed.
+
+### From the Version without a Database
+
 The data format changed. The server does not start on a `blob-data` directory of the version that stored one file per blob, and leaves it untouched. Use an empty directory, and keep the old version if you still need that data.
 
 Requests without credentials worked in earlier versions. They are refused now.
@@ -274,7 +348,7 @@ dotnet build FileBlobEmulator.sln
 dotnet test --project tests/FileBlobEmulator.Tests
 ```
 
-The tests start the real server on free ports with a temporary directory, use the Azure SDKs, and kill the server while it writes. To run the protocol tests against another server, for example Azurite, set `TEST_ENDPOINTS` to `blob-url,queue-url,table-url`.
+The tests start the real server on free ports with a temporary directory, use the Azure SDKs, and kill the server while it writes. To run the protocol tests against another server, for example Azurite, set `TEST_ENDPOINTS` to `blob-url,queue-url,table-url,file-url`.
 
 `tests/clients/run.sh` lets the SDKs for .NET, Python, JavaScript and Go and the Azure CLI use a server that is already running, see its [README](tests/clients/README.md).
 

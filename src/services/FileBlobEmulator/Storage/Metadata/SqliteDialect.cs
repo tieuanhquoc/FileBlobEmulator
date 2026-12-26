@@ -15,6 +15,17 @@ public sealed class SqliteDialect(string path) : SqlDialect
     public override KeyCodec EntityKeys => KeyCodec.Text;
     public override string BeginWrite => "BEGIN IMMEDIATE";
 
+    protected override IReadOnlyDictionary<string, string> TypeNames { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["create"] = "CREATE TABLE",
+        ["identity"] = "INTEGER PRIMARY KEY AUTOINCREMENT",
+        ["int"] = "INTEGER",
+        ["id"] = "TEXT",
+        ["text"] = "TEXT",
+        ["name"] = "TEXT",
+        ["short"] = "TEXT"
+    };
+
     public override DbConnection Connect(bool forWriting)
     {
         var connection = new SqliteConnection(_connectionString);
@@ -57,13 +68,17 @@ public sealed class SqliteDialect(string path) : SqlDialect
             return;
         Run(connection, "BEGIN IMMEDIATE");
         // Before the first version was recorded, an interrupted start could leave the tables behind without any data.
-        var statements = version > 0 || Ask(connection, "SELECT 1 FROM sqlite_master WHERE name = 'entities'") is not null
-            ? SqliteSchema.ToVersion2
-            : [.. SqliteSchema.Version1, .. SqliteSchema.ToVersion2];
+        if (version == 0 && Ask(connection, "SELECT 1 FROM sqlite_master WHERE name = 'entities'") is not null)
+            version = 1;
+        string[] statements =
+        [
+            .. version < 1 ? SqliteSchema.Version1 : [],
+            .. version < 2 ? SqliteSchema.ToVersion2 : [],
+            .. Schema.ToVersion3
+        ];
         foreach (var statement in statements)
-            Run(connection, statement);
-        Run(connection, "DELETE FROM meta WHERE key = 'schema_version'");
-        Run(connection, "INSERT INTO meta VALUES('schema_version', '2')");
+            Run(connection, WithTypes(statement));
+        SaveVersion(connection);
         Run(connection, "COMMIT");
     }
 
