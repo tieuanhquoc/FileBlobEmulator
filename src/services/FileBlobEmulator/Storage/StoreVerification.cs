@@ -69,8 +69,15 @@ internal sealed class StoreVerification(SqlDialect dialect, IContentStore conten
                   JOIN blobs ON blobs.id = extents.blob_id JOIN containers ON containers.id = blobs.container_id
                   WHERE extents.chunk_id = ?1
                 """, row => $"{KeyCodec.Read(row, 0)}/{KeyCodec.Read(row, 1, 2)}", chunk));
-            logger.LogError("{Id} is used by {Blobs}", chunk,
-                blobs.Count > 0 ? string.Join(", ", blobs.Distinct(StringComparer.Ordinal).Take(5)) : "a block that was not committed");
+            var files = InSnapshot(db, () => db.Query(
+                """
+                SELECT shares.name, share_items.label FROM share_extents
+                  JOIN share_items ON share_items.share_id = share_extents.share_id AND share_items.item_id = share_extents.item_id
+                  JOIN shares ON shares.id = share_extents.share_id
+                  WHERE share_extents.chunk_id = ?1
+                """, row => $"file {row.GetString(1)} in share {KeyCodec.Read(row, 0)}", chunk));
+            List<string> users = [.. blobs.Concat(files).Distinct(StringComparer.Ordinal).Take(5)];
+            logger.LogError("{Id} is used by {Users}", chunk, users.Count > 0 ? string.Join(", ", users) : "a block that was not committed");
         }
     }
 

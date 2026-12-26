@@ -76,9 +76,9 @@ public sealed class MySqlDialect : RemoteDialect
         {
             base.CreateObject(connection, statement);
         }
-        catch (MySqlException ex) when (ex.ErrorCode == MySqlErrorCode.DuplicateKeyName)
+        catch (MySqlException ex) when (ex.ErrorCode is MySqlErrorCode.DuplicateKeyName or MySqlErrorCode.DuplicateFieldName)
         {
-            // The index is left from a start that was interrupted. CREATE INDEX has no IF NOT EXISTS.
+            // The index or column is left from a start that was interrupted. Neither has an IF NOT EXISTS.
         }
     }
 }

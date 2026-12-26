@@ -5,7 +5,14 @@ using Microsoft.AspNetCore.Http.Features;
 namespace FileBlobEmulator.Http;
 
 /// <summary>What to run for a request, and the permission it needs.</summary>
-public sealed record OperationRoute(Operation Operation, Func<StorageRequest, Grant, Task> Handler);
+public sealed record OperationRoute(Operation Operation, Func<StorageRequest, Grant, Task> Handler)
+{
+    /// <summary>Headers that only some operations apply. Any other operation refuses them.</summary>
+    public IReadOnlyList<string> Accepts { get; init; } = [];
+
+    /// <summary>Also refuses what other operations of the service take. For a protocol that shares the port with another.</summary>
+    public bool AcceptsNothingElse { get; init; }
+}
 
 /// <summary>One protocol: Blob, Queue or Table.</summary>
 public interface IStorageProtocol
@@ -26,18 +33,17 @@ public sealed class StorageDispatcher(
     RequestAuthenticator authenticator,
     StorageAccount account,
     ServiceProperties properties,
+    Hosting.ServerOptions options,
     ILogger<StorageDispatcher> logger)
 {
     private const string DefaultVersion = "2025-11-05";
 
-    // These change the meaning of the body or require encryption. Ignoring them would store something else than the
-    // client asked for while reporting success.
-    private static readonly string[] UnsupportedHeaders =
-        ["x-ms-structured-body", "x-ms-encryption-key", "x-ms-encryption-scope", "x-ms-source-encryption-key"];
-
     private readonly Dictionary<ServiceKind, IStorageProtocol> _protocols = protocols.ToDictionary(protocol => protocol.Kind);
 
-    public async Task HandleAsync(HttpContext http, ServiceKind kind)
+    /// <param name="http">The request to answer.</param>
+    /// <param name="kind">The service it is for.</param>
+    /// <param name="outer">Access that was proven in another way than by this request, such as a session of the UI.</param>
+    public async Task HandleAsync(HttpContext http, ServiceKind kind, Grant? outer = null)
     {
         var protocol = _protocols[kind];
         var requestId = Guid.NewGuid().ToString();
@@ -54,8 +60,8 @@ public sealed class StorageDispatcher(
 
             Cors.AddHeaders(request, await properties.GetAsync(kind));
             var route = protocol.Resolve(request);
-            var grant = await authenticator.AuthorizeAsync(request, route.Operation, protocol.LoadAccessAsync);
-            RejectUnsupportedHeaders(request);
+            var grant = await authenticator.AuthorizeAsync(request, route.Operation, protocol.LoadAccessAsync, outer);
+            KnownHeaders.Check(request, route);
             await route.Handler(request, grant);
         }
         catch (StorageException ex)
@@ -97,22 +103,18 @@ public sealed class StorageDispatcher(
     }
 
     /// <summary>Checks a copy source on this server as if the client had read it itself.</summary>
-    public async Task<StorageRequest> AuthorizeSourceAsync(StorageRequest request, Grant grant, string url, Operation read)
+    /// <param name="request">The request that copies.</param>
+    /// <param name="grant">What it is allowed to do.</param>
+    /// <param name="url">Address of the source.</param>
+    /// <param name="sources">What can be read in each service that is a valid source.</param>
+    /// <param name="isPath">The address is one of Data Lake, where a single segment is a file system and not a root blob.</param>
+    public async Task<StorageRequest> AuthorizeSourceAsync(
+        StorageRequest request, Grant grant, string url, IReadOnlyDictionary<ServiceKind, Operation> sources, bool isPath = false)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
-            throw StorageException.InvalidHeader("x-ms-copy-source", url);
-        // Only this server is a valid source. Fetching any URL a client names would let it reach internal services.
-        if (!IsThisServer(uri, request.Http.Request.Host))
-            throw new StorageException(400, "CannotVerifyCopySource", "Copying from another server is not supported. Use the same host name as the request.");
-
-        var http = CreateContext(request, "GET", uri.PathAndQuery);
-        http.Request.Host = request.Http.Request.Host;
-        if (request.Header("x-ms-copy-source-authorization") is { } authorization)
-            http.Request.Headers.Authorization = authorization;
-        var source = StorageRequest.Parse(http, ServiceKind.Blob, account.Name);
+        var (source, read) = OpenSource(request, url, sources, isPath);
         try
         {
-            await authenticator.AuthorizeAsync(source, read, _protocols[ServiceKind.Blob].LoadAccessAsync, grant);
+            await authenticator.AuthorizeAsync(source, read, _protocols[source.Service].LoadAccessAsync, grant);
             return source;
         }
         catch (StorageException ex)
@@ -121,14 +123,49 @@ public sealed class StorageDispatcher(
         }
     }
 
-    // localhost, 127.0.0.1 and [::1] name the same server, and clients mix them.
-    private static bool IsThisServer(Uri uri, HostString host)
+    /// <summary>
+    /// The source as a request of its own, and the operation it stands for. Everything that depends on how the address is
+    /// written happens here, so that nothing decides whether the access is checked afterwards.
+    /// </summary>
+    private (StorageRequest Source, Operation Read) OpenSource(
+        StorageRequest request, string url, IReadOnlyDictionary<ServiceKind, Operation> sources, bool isPath)
     {
+        // A name with # or \ that is not encoded would mean another source than the client named.
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Fragment.Length > 0 || url.Contains('\\', StringComparison.Ordinal))
+            throw StorageException.InvalidHeader("x-ms-copy-source", url);
+        // Only this server is a valid source. Fetching any URL a client names would let it reach internal services.
+        if (FindService(uri, request) is not { } kind || !sources.TryGetValue(kind, out var read))
+            throw new StorageException(400, "CannotVerifyCopySource", "The copy source has to be on this server, under the same host name as the request, and in a service this operation can copy from.");
+
+        var http = CreateContext(request, "GET", uri.PathAndQuery);
+        // Keeps the name the client uses for this server, and the port of the service that has the source.
+        var host = request.Http.Request.Host;
+        http.Request.Host = kind == request.Service ? host : new HostString(host.Host, uri.Port);
+        if (request.Header("x-ms-copy-source-authorization") is { } authorization)
+            http.Request.Headers.Authorization = authorization;
+        var source = StorageRequest.Parse(http, kind, account.Name);
+        // It names something to read or move, not an operation on it. Those have permissions and checks of their own.
+        if (source.HasQuery("comp") || source.HasQuery("restype"))
+            throw StorageException.InvalidHeader("x-ms-copy-source", url);
+        if (kind == ServiceKind.Blob && !isPath && source is { Resource: not null, Item: null })
+            source.AddressRootBlob(Blob.BlobProtocol.RootContainer);
+        return (source, read);
+    }
+
+    /// <summary>The service of this server that a URL points to, or null when it is another server.</summary>
+    private ServiceKind? FindService(Uri uri, StorageRequest request)
+    {
+        var host = request.Http.Request.Host;
+        // localhost, 127.0.0.1 and [::1] name the same server, and clients mix them.
+        var sameHost = uri.Host.Equals(host.Host, StringComparison.OrdinalIgnoreCase) ||
+                       (uri.IsLoopback && Uri.TryCreate($"http://{host.Host}/", UriKind.Absolute, out var own) && own.IsLoopback);
+        if (!sameHost)
+            return null;
+        // The port the client uses can differ from the one the server listens on, for example with docker run -p.
         var defaultPort = uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ? 443 : 80;
-        if (uri.Port != (host.Port ?? defaultPort))
-            return false;
-        return uri.Host.Equals(host.Host, StringComparison.OrdinalIgnoreCase) ||
-               (uri.IsLoopback && Uri.TryCreate($"http://{host.Host}/", UriKind.Absolute, out var own) && own.IsLoopback);
+        if (uri.Port == (host.Port ?? defaultPort))
+            return request.Service;
+        return options.Ports.TryGetValue(uri.Port, out var kind) ? kind : null;
     }
 
     /// <summary>A context for a request that arrives inside another one, such as a batch part.</summary>
@@ -144,8 +181,10 @@ public sealed class StorageDispatcher(
     }
 
     public static XElement ErrorXml(StorageException error, string requestId) =>
-        new("Error", new XElement("Code", error.Code), new XElement("Message",
-            $"{error.Message}\nRequestId:{requestId}\nTime:{XmlBody.Iso8601(DateTimeOffset.UtcNow)}"));
+        new("Error", new XElement("Code", error.Code), new XElement("Message", ErrorText(error, requestId)));
+
+    public static string ErrorText(StorageException error, string requestId) =>
+        $"{error.Message}\nRequestId:{requestId}\nTime:{XmlBody.Iso8601(DateTimeOffset.UtcNow)}";
 
     private static void AddCommonHeaders(StorageRequest request)
     {
@@ -154,12 +193,6 @@ public sealed class StorageDispatcher(
         headers["x-ms-version"] = request.Header("x-ms-version") ?? request.Query("sv") ?? DefaultVersion;
         if (request.Header("x-ms-client-request-id") is { Length: <= 1024 } clientId)
             headers["x-ms-client-request-id"] = clientId;
-    }
-
-    private static void RejectUnsupportedHeaders(StorageRequest request)
-    {
-        if (request.Service == ServiceKind.Blob && Array.Find(UnsupportedHeaders, name => request.Header(name) is not null) is { } header)
-            throw new StorageException(400, "UnsupportedHeader", $"The header '{header}' is not supported by this server.");
     }
 
     private async Task ReportAsync(IStorageProtocol protocol, HttpContext http, StorageException error, string requestId)

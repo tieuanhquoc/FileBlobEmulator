@@ -4,8 +4,11 @@ using FileBlobEmulator.Blob;
 using FileBlobEmulator.Hosting;
 using FileBlobEmulator.Http;
 using FileBlobEmulator.Queue;
+using FileBlobEmulator.Share;
 using FileBlobEmulator.Storage;
 using FileBlobEmulator.Table;
+using FileBlobEmulator.Ui;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Serilog;
 
 Log.Logger = new LoggerConfiguration()
@@ -34,8 +37,9 @@ try
         var app = Build(args, options, storage);
         await using (app.ConfigureAwait(false))
         {
-            Log.Information("Account {Account}, {Storage}, {Scheme} on {Address}, ports {Ports}", options.Account.Name,
-                options.Storage.ToString(), options.Certificate is null ? "http" : "https", options.ListenAddress, options.Ports);
+            Log.Information("Account {Account}, {Storage}, {Scheme} on {Address}, ports {Ports}, web page {UiPort}, static website {WebPort}",
+                options.Account.Name, options.Storage.ToString(), options.Certificate is null ? "http" : "https", options.ListenAddress,
+                options.Ports, PortText(options.UiPort), PortText(options.WebPort));
             await app.RunAsync(replaced.Token);
         }
     }
@@ -63,51 +67,40 @@ static WebApplication Build(string[] args, ServerOptions options, StorageEngine 
 {
     var builder = WebApplication.CreateSlimBuilder(args);
     builder.Host.UseSerilog();
-    builder.WebHost.UseKestrelHttpsConfiguration().ConfigureKestrel(kestrel =>
-    {
-        kestrel.AddServerHeader = false;
-        kestrel.ResponseHeaderEncodingSelector = _ => Encoding.UTF8;
-        // Every operation checks its own limit. Blob uploads can be several gigabytes.
-        kestrel.Limits.MaxRequestBodySize = null;
-        // A blob name of 1024 characters takes up to 12 bytes each when percent-encoded, and a SAS comes on top.
-        kestrel.Limits.MaxRequestLineSize = 32 * 1024;
-        foreach (var port in options.Ports.Keys)
-        {
-            kestrel.Listen(options.ListenAddress, port, listen =>
-            {
-                if (options.Certificate is not null)
-                    listen.UseHttps(options.Certificate);
-            });
-        }
-    });
+    builder.WebHost.UseKestrelHttpsConfiguration().ConfigureKestrel(kestrel => Listen(kestrel, options));
     builder.Services
         .AddSingleton(storage)
+        .AddSingleton(options)
         .AddSingleton(options.Account)
         .AddSingleton<RequestAuthenticator>()
         .AddSingleton<ServiceProperties>()
         .AddSingleton<StorageDispatcher>()
-        .AddSingleton<IStorageProtocol, BlobProtocol>()
+        .AddSingleton<BlobProtocol>()
+        .AddSingleton<IStorageProtocol>(services => services.GetRequiredService<BlobProtocol>())
         .AddSingleton<IStorageProtocol, QueueProtocol>()
         .AddSingleton<IStorageProtocol, TableProtocol>()
-        .AddHostedService<UncommittedBlockCleanup>();
+        .AddSingleton<IStorageProtocol, ShareProtocol>()
+        .AddSingleton<UiSessions>()
+        .AddSingleton<UiEndpoint>()
+        .AddSingleton<WebsiteEndpoint>()
+        .AddHostedService<ExpiredDataCleanup>();
 
     var app = builder.Build();
     app.UseSerilogRequestLogging();
+    if (options.UiPort is { } pagePort)
+        app.MapWhen(http => http.Connection.LocalPort == pagePort, UiPage.Map);
+    if (options.WebPort is { } webPort)
+    {
+        app.MapWhen(http => http.Connection.LocalPort == webPort,
+            site => site.Run(http => http.RequestServices.GetRequiredService<WebsiteEndpoint>().HandleAsync(http)));
+    }
+
     app.Run(async http =>
     {
         // Account names cannot collide with this, because a request for an account alone is never a plain GET.
         if (HttpMethods.IsGet(http.Request.Method) && http.Request.Path.Equals("/health", StringComparison.Ordinal))
         {
-            try
-            {
-                await storage.Database.ReadAsync(db => db.Scalar<string>("""SELECT value FROM meta WHERE "key" = 'store_id'"""));
-                await http.Response.WriteAsync("ok", http.RequestAborted);
-            }
-            catch (StorageUnavailableException)
-            {
-                http.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-            }
-
+            await AnswerHealthAsync(http, storage);
             return;
         }
 
@@ -115,4 +108,46 @@ static WebApplication Build(string[] args, ServerOptions options, StorageEngine 
         await dispatcher.HandleAsync(http, options.Ports[http.Connection.LocalPort]);
     });
     return app;
+}
+
+static void Listen(KestrelServerOptions kestrel, ServerOptions options)
+{
+    kestrel.AddServerHeader = false;
+    kestrel.ResponseHeaderEncodingSelector = _ => Encoding.UTF8;
+    // Every operation checks its own limit. Blob uploads can be several gigabytes.
+    kestrel.Limits.MaxRequestBodySize = null;
+    // A blob name of 1024 characters takes up to 12 bytes each when percent-encoded, and a SAS comes on top.
+    kestrel.Limits.MaxRequestLineSize = 32 * 1024;
+    foreach (var port in options.Ports.Keys.Concat(new[] { options.UiPort, options.WebPort }.OfType<int>()))
+    {
+        kestrel.Listen(options.ListenAddress, port, listen =>
+        {
+            // HTTP/2 sends the names of headers in lower case, which would change the names of metadata.
+            listen.Protocols = HttpProtocols.Http1;
+            if (options.Certificate is not null)
+                listen.UseHttps(options.Certificate);
+        });
+    }
+}
+
+static string PortText(int? port) => port?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "off";
+
+static async Task AnswerHealthAsync(HttpContext http, StorageEngine storage)
+{
+    // The ports open one after the other. Whoever waits for this answer goes on to use any of them.
+    if (!http.RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStarted.IsCancellationRequested)
+    {
+        http.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        return;
+    }
+
+    try
+    {
+        await storage.Database.ReadAsync(db => db.Scalar<string>("""SELECT value FROM meta WHERE "key" = 'store_id'"""));
+        await http.Response.WriteAsync("ok", http.RequestAborted);
+    }
+    catch (StorageUnavailableException)
+    {
+        http.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+    }
 }

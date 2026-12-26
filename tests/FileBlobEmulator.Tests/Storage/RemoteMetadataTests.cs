@@ -163,6 +163,20 @@ public sealed class RemoteMetadataTests
         Assert.Equal(201, await UploadAsync(container, "x"));
     }
 
+    /// <summary>Otherwise the older server, which goes on working, could not start again on what it finds.</summary>
+    [Fact]
+    public async Task A_newer_server_does_not_upgrade_a_store_that_is_in_use()
+    {
+        Assert.SkipWhen(TestDatabase.IsLocal, NeedsServer);
+        await using var first = await EmulatorProcess.StartAsync();
+        first.Database.Run("UPDATE meta SET value = '2' WHERE value = '3'");
+        await using var second = await EmulatorProcess.CreateAsync();
+        second.Database = first.Database;
+        Assert.Equal(1, await second.StartExpectingExitAsync());
+        Assert.Contains("in use by another server", second.Output, StringComparison.Ordinal);
+        Assert.Equal(["2"], first.Database.Column("SELECT value FROM meta WHERE value IN ('2', '3')"));
+    }
+
     /// <summary>
     /// A server that was cut off, or frozen with its virtual machine, comes back after another one took over. What it
     /// had already sent arrives only then.

@@ -10,17 +10,19 @@ namespace FileBlobEmulator.Tests.Storage;
 
 /// <summary>
 /// Fixtures/store-version-1.zip was written on 2026-12-24 by the server of commit 56535fe, the only release with
-/// schema version 1. It is not generated here, because then it would show what the current code believes that version
-/// looked like.
+/// schema version 1, and store-version-2.zip on 2026-12-25 by the server of commit e49753c, with the same content. They
+/// are not generated here, because then they would show what the current code believes those versions looked like.
 /// </summary>
 public sealed class UpgradeTests
 {
-    [Fact]
-    public async Task A_store_of_the_first_version_opens_with_everything_in_it()
+    [Theory]
+    [InlineData("store-version-1.zip")]
+    [InlineData("store-version-2.zip")]
+    public async Task A_store_of_an_older_version_opens_with_everything_in_it(string fixture)
     {
-        Assert.SkipUnless(TestDatabase.IsLocal && !TestContent.IsS3, "The first version knew only files and SQLite.");
+        Assert.SkipUnless(TestDatabase.IsLocal && !TestContent.IsS3, "The stores were written with files and SQLite.");
         await using var server = await EmulatorProcess.CreateAsync();
-        await ZipFile.ExtractToDirectoryAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "store-version-1.zip"), server.DataRoot);
+        await ZipFile.ExtractToDirectoryAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", fixture), server.DataRoot);
         await server.StartAgainAsync();
         await CheckBlobsAsync(server);
         await CheckQueueAndTableAsync(server);

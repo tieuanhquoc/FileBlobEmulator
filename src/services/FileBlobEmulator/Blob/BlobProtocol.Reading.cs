@@ -2,8 +2,10 @@ using System.Globalization;
 using System.Xml.Linq;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
+using FileBlobEmulator.Storage;
 using FileBlobEmulator.Storage.Content;
 using FileBlobEmulator.Storage.Metadata;
+using static FileBlobEmulator.Http.LeaseProtocol;
 using static FileBlobEmulator.Http.ProtocolParts;
 
 namespace FileBlobEmulator.Blob;
@@ -11,8 +13,8 @@ namespace FileBlobEmulator.Blob;
 /// <summary>Get Blob, Get Blob Properties, and content access for copies.</summary>
 public sealed partial class BlobProtocol
 {
-    // Range checksums are limited by the protocol, which also bounds the memory they need.
-    private const long MaxChecksumRange = 4L * 1024 * 1024;
+    /// <summary>Answers with a blob that the caller has already decided to show.</summary>
+    internal Task ServeAsync(StorageRequest request) => GetBlob(request, new Grant(Anonymous: true));
 
     private async Task GetBlob(StorageRequest request, Grant grant)
     {
@@ -25,11 +27,11 @@ public sealed partial class BlobProtocol
         }
 
         var range = ByteRange.FromRequest(request);
-        var (blob, content) = await OpenContentAsync(request, FindForRead, range);
+        var (blob, content) = await OpenContentAsync(storage, request, FindForRead, range);
         await using (content.ConfigureAwait(false))
         {
             await content.OpenFirstAsync(request.Aborted);
-            var body = await AddRangeChecksumAsync(request, range, content);
+            var body = await ContentTransfer.AddRangeChecksumAsync(request, range, content);
             WriteBlobHeaders(request, blob);
             var response = request.Http.Response;
             if (range is not null)
@@ -55,67 +57,24 @@ public sealed partial class BlobProtocol
     private static (ContainerRow Container, BlobRow Blob) FindForRead(Db db, StorageRequest request)
     {
         var container = db.GetContainer(ContainerOf(request));
-        var blob = db.GetBlob(container.Id, BlobOf(request), SnapshotOf(request));
+        var blob = CheckIncremental(GetAddressed(db, container.Id, request), request);
         Lease.CheckRead(blob.Lease, request.Header("x-ms-lease-id"), "Blob", request.Now);
         Conditions.FromRequest(request).CheckRead(blob.ETag, blob.LastModified, MatchTags(container.Name, blob.Tags));
         return (container, blob);
     }
 
-    /// <summary>
-    /// Opens content that matches the returned row. The chunks are pinned first and the row is checked again after that:
-    /// if it is unchanged, any later delete sees the pin.
-    /// </summary>
-    private async Task<(BlobRow Blob, BlobContentStream Content)> OpenContentAsync(
-        StorageRequest request, Func<Db, StorageRequest, (ContainerRow Container, BlobRow Blob)> find, ByteRange? range)
-    {
-        while (true)
-        {
-            request.Aborted.ThrowIfCancellationRequested();
-            var (blob, offset, length, extents) = await storage.Database.ReadAsync(db =>
+    /// <summary>Opens content that matches the returned row, and stays readable when the blob is changed or deleted.</summary>
+    private static Task<(BlobRow Blob, BlobContentStream Content)> OpenContentAsync(
+        StorageEngine storage, StorageRequest request, Func<Db, StorageRequest, (ContainerRow Container, BlobRow Blob)> find, ByteRange? range) =>
+        storage.OpenContentAsync(db =>
             {
                 var row = find(db, request).Blob;
-                if (row.IsArchived)
-                    throw new StorageException(409, "BlobArchived", "This operation is not permitted on an archived blob.");
-                var (start, count) = range?.Within(row.Length) ?? (0, row.Length);
-                return (row, start, count, db.Extents(row.Id, start, start + count));
-            });
-            var pin = storage.Chunks.Pin(extents.Select(extent => extent.ChunkId).Distinct(StringComparer.Ordinal).ToList());
-            var isCurrent = false;
-            try
-            {
-                isCurrent = blob.ETag.Equals(await storage.Database.ReadAsync(db => db.ETagOf(blob.Id)), StringComparison.Ordinal);
-            }
-            finally
-            {
-                if (!isCurrent)
-                    pin.Dispose();
-            }
-
-            if (isCurrent)
-                return (blob, new BlobContentStream(storage.Chunks, extents, offset, length, pin));
-        }
-    }
-
-    private static async Task<Stream> AddRangeChecksumAsync(StorageRequest request, ByteRange? range, BlobContentStream content)
-    {
-        var md5 = IsTrue(request, "x-ms-range-get-content-md5");
-        var crc64 = IsTrue(request, "x-ms-range-get-content-crc64");
-        if (!md5 && !crc64)
-            return content;
-        if (range is null || content.Length > MaxChecksumRange)
-            throw StorageException.InvalidHeader(md5 ? "x-ms-range-get-content-md5" : "x-ms-range-get-content-crc64", "true");
-
-        var buffer = new MemoryStream((int)content.Length);
-        await content.CopyToAsync(buffer, request.Aborted);
-        using var digest = new BodyDigest(crc64);
-        digest.Append(buffer.GetBuffer().AsSpan(0, (int)buffer.Length));
-        if (md5)
-            request.Http.Response.Headers.ContentMD5 = Convert.ToBase64String(digest.Md5());
-        if (crc64)
-            request.Http.Response.Headers[BodyChecksums.Crc64Header] = Convert.ToBase64String(digest.Crc64()!);
-        buffer.Position = 0;
-        return buffer;
-    }
+                return row.IsArchived
+                    ? throw new StorageException(409, "BlobArchived", "This operation is not permitted on an archived blob.")
+                    : (row, row.Length);
+            },
+            (db, row, start, end) => db.Extents(row.Id, start, end),
+            (db, row) => row.ETag.Equals(db.ETagOf(row.Id), StringComparison.Ordinal), range, request.Aborted);
 
     private static void WriteBlobHeaders(StorageRequest request, BlobRow blob)
     {
@@ -127,20 +86,23 @@ public sealed partial class BlobProtocol
         headers["x-ms-creation-time"] = XmlBody.Rfc1123(blob.Created);
         headers["x-ms-blob-type"] = blob.Type;
         headers["x-ms-server-encrypted"] = "true";
-        if (!blob.IsSnapshot)
+        headers["x-ms-resource-type"] = blob.IsDirectory ? "directory" : "file";
+        if (blob.Kind is BlobKind.Current)
             WriteLeaseHeaders(headers, blob.Lease, request.Now);
+        WriteVersionId(request, blob);
+        if (blob.Kind is BlobKind.Current && blob.State.VersionId is not null)
+            headers["x-ms-is-current-version"] = "true";
+        if (blob.State.LegalHold)
+            headers[BlobProtection.HoldHeader] = "true";
+        if (blob.State.ImmutableUntil is not null)
+            WritePolicyHeaders(headers, blob.State);
+        if (blob.Expires is { } expires)
+            headers["x-ms-expiry-time"] = XmlBody.Rfc1123(expires);
 
-        var stored = blob.Headers;
-        // Only a signed URL may override headers. Otherwise any link to a public blob could change how it is shown.
-        string? Override(string name) => request.HasQuery("sig") ? request.Query(name) : null;
-        response.ContentType = Override("rsct") ?? stored.ContentType ?? "application/octet-stream";
-        Set("Content-Encoding", Override("rsce") ?? stored.ContentEncoding);
-        Set("Content-Language", Override("rscl") ?? stored.ContentLanguage);
-        Set("Content-Disposition", Override("rscd") ?? stored.ContentDisposition);
-        Set("Cache-Control", Override("rscc") ?? stored.CacheControl);
+        ContentTransfer.WriteContentHeaders(request, blob.Headers);
         if (HttpMethods.IsHead(request.Method))
         {
-            Set("Content-MD5", stored.ContentMd5);
+            Set("Content-MD5", blob.Headers.ContentMd5);
             Set("x-ms-access-tier", blob.Tier);
             if (blob.TierInferred)
                 headers["x-ms-access-tier-inferred"] = "true";
@@ -148,22 +110,9 @@ public sealed partial class BlobProtocol
                 headers["x-ms-access-tier-change-time"] = XmlBody.Rfc1123(changed);
         }
 
-        if (blob.Type is BlobTypes.Page)
-            headers["x-ms-blob-sequence-number"] = Text(blob.State.SequenceNumber);
-        if (blob.Type is BlobTypes.Append)
-            headers["x-ms-blob-committed-block-count"] = Text(blob.State.AppendedBlocks);
-        if (blob.State.Sealed)
-            headers["x-ms-blob-sealed"] = "true";
         if (blob.Tags.Count > 0)
             headers["x-ms-tag-count"] = Text(blob.Tags.Count);
-        if (blob.State.Copy is { } copy)
-        {
-            headers["x-ms-copy-id"] = copy.Id;
-            headers["x-ms-copy-source"] = copy.Source;
-            headers["x-ms-copy-status"] = copy.Status;
-            headers["x-ms-copy-progress"] = copy.Progress;
-            headers["x-ms-copy-completion-time"] = XmlBody.Rfc1123(copy.Completed);
-        }
+        WriteStateHeaders(headers, blob);
 
         void Set(string name, string? value)
         {
@@ -172,10 +121,23 @@ public sealed partial class BlobProtocol
         }
     }
 
-    private static bool IsTrue(StorageRequest request, string name) =>
-        string.Equals(request.Header(name), "true", StringComparison.OrdinalIgnoreCase);
-
-    private static string Text(long value) => value.ToString(CultureInfo.InvariantCulture);
+    /// <summary>Headers that depend on the type of the blob and on how it was made.</summary>
+    private static void WriteStateHeaders(IHeaderDictionary headers, BlobRow blob)
+    {
+        if (blob.Type is BlobTypes.Page)
+            headers["x-ms-blob-sequence-number"] = Text(blob.State.SequenceNumber);
+        if (blob.Type is BlobTypes.Append)
+            headers["x-ms-blob-committed-block-count"] = Text(blob.State.AppendedBlocks);
+        if (blob.State.Sealed)
+            headers["x-ms-blob-sealed"] = "true";
+        if (blob.State.Copy is { } copy)
+            ContentTransfer.WriteCopyHeaders(headers, copy);
+        if (blob.State.Incremental is { } incremental)
+        {
+            headers["x-ms-incremental-copy"] = "true";
+            headers["x-ms-copy-destination-snapshot"] = incremental.Snapshot;
+        }
+    }
 
     private async Task GetBlockList(StorageRequest request, Grant grant)
     {

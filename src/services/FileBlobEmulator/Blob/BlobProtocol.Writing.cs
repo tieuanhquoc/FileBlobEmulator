@@ -3,6 +3,7 @@ using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
 using FileBlobEmulator.Storage.Content;
 using FileBlobEmulator.Storage.Metadata;
+using static FileBlobEmulator.Http.ProtocolParts;
 
 namespace FileBlobEmulator.Blob;
 
@@ -15,21 +16,38 @@ public sealed partial class BlobProtocol
         { "P4", "P6", "P10", "P15", "P20", "P30", "P40", "P50", "P60", "P70", "P80" };
 
     /// <summary>Where a new blob goes, after all checks that decide whether it may.</summary>
-    private sealed record Target(ContainerRow Container, string Name, BlobRow? Existing, Lease? Lease);
+    /// <param name="Container">Container of the blob.</param>
+    /// <param name="Name">Name of the blob.</param>
+    /// <param name="Existing">The blob that is replaced. It may already be stored as a version or a deleted snapshot.</param>
+    /// <param name="Lease">Stays with the name when the blob is replaced.</param>
+    /// <param name="RowId">The row to use again, 0 for a new one.</param>
+    /// <param name="VersionId">Set when the new blob is a version.</param>
+    private sealed record Target(ContainerRow Container, string Name, BlobRow? Existing, Lease? Lease, long RowId, string? VersionId);
 
-    private static Target OpenForCreate(WriteDb db, StorageRequest request, Grant grant)
+    private static Target OpenForCreate(WriteDb db, StorageRequest request, Grant grant, BlobRetention retention) =>
+        OpenForCreate(db, request, grant, retention, db.GetContainer(ContainerOf(request)), BlobOf(request));
+
+    private static Target OpenForCreate(
+        WriteDb db, StorageRequest request, Grant grant, BlobRetention retention, ContainerRow container, string name)
     {
-        var container = db.GetContainer(ContainerOf(request));
-        var name = BlobOf(request);
-        var existing = db.FindBlob(container.Id, name);
+        var existing = db.FindLiving(container.Id, name, request.Now);
         var conditions = Conditions.FromRequest(request);
         if (existing is not null && conditions.RequiresAbsence)
             throw new StorageException(409, "BlobAlreadyExists", "The specified blob already exists.");
         if (existing is not null && grant.CreateOnly)
             throw RequestAuthenticator.PermissionMismatch();
+        if (existing?.State.Directory == true)
+            throw PathConflict();
+        if (existing is not null)
+            CheckIncremental(existing, request);
         var lease = Lease.CheckWrite(existing?.Lease, request.Header("x-ms-lease-id"), "Blob", request.Now);
         conditions.CheckWrite(existing?.ETag, existing?.LastModified ?? default, MatchTags(container.Name, existing?.Tags ?? []));
-        return new Target(container, name, existing, lease);
+        var rowId = existing?.Id ?? 0;
+        if (existing is null)
+            retention.ReplaceDeleted(db, container.Id, name);
+        else if (retention.Replace(db, existing))
+            rowId = 0;
+        return new Target(container, name, existing, lease, rowId, retention.NewVersionId());
     }
 
     /// <summary>Creates the blob, or replaces the existing one and its content.</summary>
@@ -44,13 +62,13 @@ public sealed partial class BlobProtocol
 
     private static void SetContent(WriteDb db, Target target, BlobRow row, IReadOnlyList<Extent> content)
     {
-        if (target.Existing is not null)
+        if (target.RowId != 0)
         {
             db.ReplaceExtents(row.Id, content);
             return;
         }
 
-        // Asking for old content of a blob that was just created would only cost a round trip.
+        // Asking for old content of a row that was just created would only cost a round trip.
         foreach (var extent in content)
             db.AddExtent(row.Id, extent);
     }
@@ -61,7 +79,8 @@ public sealed partial class BlobProtocol
         string Type, long Length, BlobHeaders Headers, Dictionary<string, string> Metadata, Dictionary<string, string> Tags, BlobState State)
     {
         public static NewBlob FromRequest(StorageRequest request, string type, BlobHeaders headers) => new(
-            type, 0, headers, request.Metadata(), BlobTags.FromHeader(request.Header("x-ms-tags")), new BlobState { Tier = TierHeader(request, type) });
+            type, 0, headers, request.Metadata(), BlobTags.FromHeader(request.Header("x-ms-tags")),
+            new BlobState { Tier = TierHeader(request, type) }.WithProtection(request));
     }
 
     private async Task PutBlockBlob(StorageRequest request, Grant grant)
@@ -70,7 +89,8 @@ public sealed partial class BlobProtocol
         var chunk = await ReceiveAsync(request, MaxPutBlob, BodyChecksums.Md5Header, "x-ms-blob-content-md5");
         var md5 = Convert.ToBase64String(chunk.Md5);
         var blob = template with { Length = chunk.Length, Headers = template.Headers with { ContentMd5 = md5 } };
-        var saved = await CommitAsync(chunk, db => SaveNew(db, OpenForCreate(db, request, grant), request, blob, WholeChunk(chunk)));
+        var retention = await RetentionAsync(request);
+        var saved = await CommitAsync(chunk, db => SaveNew(db, OpenForCreate(db, request, grant, retention), request, blob, WholeChunk(chunk)));
         WriteCreated(request, saved);
         WriteChecksums(request, chunk);
     }
@@ -92,8 +112,12 @@ public sealed partial class BlobProtocol
         });
     }
 
-    private async Task CreateEmptyAsync(StorageRequest request, Grant grant, NewBlob template) =>
-        WriteCreated(request, await storage.Database.WriteAsync(db => SaveNew(db, OpenForCreate(db, request, grant), request, template, [])));
+    private async Task CreateEmptyAsync(StorageRequest request, Grant grant, NewBlob template)
+    {
+        var retention = await RetentionAsync(request);
+        WriteCreated(request, await storage.Database.WriteAsync(db =>
+            SaveNew(db, OpenForCreate(db, request, grant, retention), request, template, [])));
+    }
 
     private async Task StageBlock(StorageRequest request, Grant grant)
     {
@@ -129,10 +153,11 @@ public sealed partial class BlobProtocol
         if (wanted.Count > MaxCommittedBlocks)
             throw new StorageException(400, "BlockListTooLong", "The block list may not contain more than 50,000 blocks.");
         var template = NewBlob.FromRequest(request, BlobTypes.Block, BlobHeaders.FromStorageHeaders(request));
+        var retention = await RetentionAsync(request);
 
         var saved = await storage.Database.WriteAsync(db =>
         {
-            var target = OpenForCreate(db, request, grant);
+            var target = OpenForCreate(db, request, grant, retention);
             target.Existing?.Require(BlobTypes.Block);
             var extents = ResolveBlocks(wanted,
                 target.Existing is null ? [] : db.Extents(target.Existing.Id), db.Blocks(target.Container.Id, target.Name));
@@ -224,22 +249,24 @@ public sealed partial class BlobProtocol
     }
 
     private BlobRow NewVersion(Target target, StorageRequest request, NewBlob blob) => new(
-        target.Existing?.Id ?? 0, target.Container.Id, target.Name, Schema.BaseBlob, blob.Type, blob.Length, storage.NextETag(),
-        target.Existing?.Created ?? request.Now, request.Now, blob.Headers, blob.Metadata, blob.Tags, blob.State, target.Lease);
+        target.RowId, target.Container.Id, target.Name, Schema.BaseBlob, blob.Type, blob.Length, storage.NextETag(),
+        target.Existing?.Created ?? request.Now, request.Now, blob.Headers, blob.Metadata, blob.Tags,
+        blob.State with { VersionId = target.VersionId }, target.Lease);
 
     private static void WriteCreated(StorageRequest request, BlobRow blob)
     {
         request.Http.Response.StatusCode = 201;
         WriteVersionHeaders(request.Http.Response, blob.ETag, blob.LastModified);
         request.Http.Response.Headers["x-ms-request-server-encrypted"] = "true";
+        WriteVersionId(request, blob);
         if (blob.Type is BlobTypes.Page)
             request.Http.Response.Headers["x-ms-blob-sequence-number"] = Text(blob.State.SequenceNumber);
     }
 
-    private static void RequireEmptyBody(StorageRequest request)
+    private static void WriteVersionId(StorageRequest request, BlobRow blob)
     {
-        if (request.Http.Request.ContentLength is not (null or 0))
-            throw StorageException.InvalidHeader("Content-Length", request.Header("Content-Length"));
+        if (blob.State.VersionId is { } version)
+            request.Http.Response.Headers["x-ms-version-id"] = version;
     }
 
     private static string? TierHeader(StorageRequest request, string type)

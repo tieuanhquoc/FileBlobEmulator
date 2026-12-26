@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace FileBlobEmulator.Storage.Metadata;
@@ -87,6 +88,25 @@ public abstract partial class SqlDialect
         command.CommandText = sql;
         command.CommandTimeout = CommandTimeout;
         return command.ExecuteScalar() is { } value and not DBNull ? value : null;
+    }
+
+    /// <summary>SQL for the words in braces in <see cref="Schema"/>.</summary>
+    protected abstract IReadOnlyDictionary<string, string> TypeNames { get; }
+
+    protected string WithTypes(string statement) =>
+        TypeNames.Aggregate(statement, (sql, type) => sql.Replace("{" + type.Key + "}", type.Value, StringComparison.Ordinal));
+
+    /// <summary>The last statement of a migration. Without it, the next start runs the migration again.</summary>
+    /// <remarks>
+    /// One statement, because MySQL commits each one of a migration on its own. A store that lost its version between two
+    /// of them would look empty, and no server would open it again.
+    /// </remarks>
+    protected static void SaveVersion(DbConnection connection)
+    {
+        var version = Schema.Version.ToString(CultureInfo.InvariantCulture);
+        Run(connection, Ask(connection, """SELECT value FROM meta WHERE "key" = 'schema_version'""") is null
+            ? $"INSERT INTO meta VALUES('schema_version', '{version}')"
+            : $"""UPDATE meta SET value = '{version}' WHERE "key" = 'schema_version'""");
     }
 
     protected static StoreException Unsupported(long version) =>
