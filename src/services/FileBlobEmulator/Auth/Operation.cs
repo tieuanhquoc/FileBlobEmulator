@@ -37,6 +37,15 @@ public sealed record Operation(
     /// <summary>The token needs every listed letter instead of any one of them.</summary>
     public bool NeedsAllPermissions { get; init; }
 
+    /// <summary>Letters a SAS needs on top of the others, for something extra that the request asks for.</summary>
+    public string AlsoNeeds { get; init; } = "";
+
+    /// <summary>The query names a directory to list, so a SAS for a directory can cover it.</summary>
+    public bool ListsDirectory { get; init; }
+
+    /// <summary>A SAS for a blob also opens its snapshots. The protocol wants that for the source of an incremental copy.</summary>
+    public bool BlobSasCoversSnapshots { get; init; }
+
     /// <summary>Only a bearer token may ask for a user delegation key.</summary>
     public bool BearerOnly { get; init; }
 

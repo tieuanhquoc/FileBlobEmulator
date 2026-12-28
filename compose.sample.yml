@@ -15,6 +15,11 @@ services:
       - "127.0.0.1:10000:10000"
       - "127.0.0.1:10001:10001"
       - "127.0.0.1:10002:10002"
+      # The web page.
+      - "127.0.0.1:10003:10003"
+      # File shares, and the static website.
+      - "127.0.0.1:10004:10004"
+      - "127.0.0.1:10005:10005"
     environment:
       BLOB_ACCOUNT_NAME: devstoreaccount1
       # The public key of the storage emulator. Use another one when others can reach the ports.

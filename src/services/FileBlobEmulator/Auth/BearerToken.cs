@@ -61,8 +61,10 @@ internal static class BearerToken
 #pragma warning disable CA1308 // Host names are lower case by convention.
         var service = request.Service.ToString().ToLowerInvariant();
 #pragma warning restore CA1308
-        return CloudSuffixes.Any(suffix =>
-            string.Equals(audience, $"https://{request.Account}.{service}.{suffix}", StringComparison.OrdinalIgnoreCase));
+        // Data Lake has a host name of its own for the same data.
+        string[] services = request.Service == ServiceKind.Blob ? [service, "dfs"] : [service];
+        return services.Any(name => CloudSuffixes.Any(suffix =>
+            string.Equals(audience, $"https://{request.Account}.{name}.{suffix}", StringComparison.OrdinalIgnoreCase)));
     }
 
     private static string? Text(JsonElement claims, string name) =>

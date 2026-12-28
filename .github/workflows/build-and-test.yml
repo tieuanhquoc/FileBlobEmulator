@@ -32,3 +32,43 @@ jobs:
     # Without variables the tests use disk and SQLite. The other databases and S3 are tested by hand, see README.md.
     - name: Test
       run: dotnet test --project tests/FileBlobEmulator.Tests --no-build
+
+  web-page:
+    name: Web page
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: src/web/storage-ui
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version-file: src/web/storage-ui/.nvmrc
+
+    - name: Set up .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        global-json-file: global.json
+
+    - name: Install packages
+      run: corepack enable && pnpm install --frozen-lockfile
+
+    - name: Test
+      run: pnpm test
+
+    - name: Build
+      run: pnpm build
+
+    # Copies the page next to the server.
+    - name: Build the server
+      run: dotnet build ../../services/FileBlobEmulator
+
+    # Uses the Chrome of the runner.
+    - name: Test in a browser
+      run: pnpm test:e2e

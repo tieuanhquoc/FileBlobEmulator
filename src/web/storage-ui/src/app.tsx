@@ -1,0 +1,126 @@
+import { useEffect, useMemo } from "react";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { I18nProvider, RouterProvider } from "react-aria-components";
+import { Toaster } from "sonner";
+import { Redirect, Route, Switch, useLocation } from "wouter";
+import { uploadBlob } from "@/api/blobs";
+import { readSession, type Session } from "@/api/session";
+import { LoadingIndicator } from "@/components/application/loading-indicator/loading-indicator";
+import { containerKey } from "@/lib/blob-keys";
+import { countOf } from "@/lib/format";
+import { checkSession, sessionKey } from "@/lib/query-client";
+import { resourceKinds } from "@/lib/resources";
+import { SessionContext } from "@/lib/session-context";
+import { showDone } from "@/lib/toast";
+import { UploadContext } from "@/lib/upload-context";
+import { UploadQueue } from "@/lib/upload-queue";
+import { ErrorMessage } from "@/ui/message";
+import { Connection } from "./screens/connection";
+import { ContainerScreen } from "./screens/container-screen";
+import { QueueScreen } from "./screens/queue-screen";
+import { ResourceList } from "./screens/resource-list";
+import { Shell } from "./screens/shell";
+import { SignIn } from "./screens/sign-in";
+import { TableScreen } from "./screens/table-screen";
+import { UploadTray } from "./screens/upload-tray";
+
+function createUploadQueue(client: QueryClient, account: string): UploadQueue {
+    const reload = (container: string) => void client.invalidateQueries({ queryKey: containerKey(container) });
+    let lastReload = 0;
+    return new UploadQueue(
+        async ({ container, name, file }, options) => {
+            try {
+                await uploadBlob(account, container, name, file, options);
+            } catch (error) {
+                checkSession(client, error);
+                throw error;
+            }
+        },
+        ({ container }) => {
+            // Thousands of small files would otherwise load the list again thousands of times.
+            if (Date.now() - lastReload < 2000) return;
+            lastReload = Date.now();
+            reload(container);
+        },
+        (uploads) => {
+            showDone(uploads.length === 1 ? `Uploaded ${uploads[0]!.name}` : `Uploaded ${countOf(uploads.length, "file")}`);
+            new Set(uploads.map(({ container }) => container)).forEach(reload);
+        },
+    );
+}
+
+function SignedIn({ session }: { session: Session }) {
+    const client = useQueryClient();
+    const { account } = session;
+    const uploads = useMemo(() => createUploadQueue(client, account), [client, account]);
+    useEffect(() => () => uploads.cancelAll(), [uploads]);
+
+    return (
+        <SessionContext value={session}>
+            <UploadContext value={uploads}>
+                <Shell>
+                    <Switch>
+                        {resourceKinds.map((kind) => (
+                            <Route key={kind} path={`/${kind}`}>
+                                <ResourceList key={kind} kind={kind} />
+                            </Route>
+                        ))}
+                        <Route path="/containers/:name">{({ name }) => <ContainerScreen key={name} name={name} />}</Route>
+                        <Route path="/queues/:name">{({ name }) => <QueueScreen key={name} name={name} />}</Route>
+                        <Route path="/tables/:name">{({ name }) => <TableScreen key={name} name={name} />}</Route>
+                        <Route path="/connection">
+                            <Connection />
+                        </Route>
+                        <Route>
+                            <Redirect to="/containers" replace />
+                        </Route>
+                    </Switch>
+                </Shell>
+                <UploadTray />
+            </UploadContext>
+        </SessionContext>
+    );
+}
+
+export function App() {
+    const [path, navigate] = useLocation();
+    const { data: session, error, refetch } = useQuery({ queryKey: sessionKey, queryFn: readSession, staleTime: Infinity });
+
+    useEffect(() => {
+        const place = path.split("/").filter(Boolean).at(-1);
+        document.title = session && place ? `${place[0]!.toUpperCase()}${place.slice(1)} · Storage` : "Storage";
+    }, [path, session]);
+
+    return (
+        <I18nProvider locale="en-GB">
+            <RouterProvider navigate={navigate}>
+                {session ? (
+                    <SignedIn session={session} />
+                ) : error ? (
+                    <div className="flex h-full">
+                        <ErrorMessage error={error} onRetry={() => void refetch()} />
+                    </div>
+                ) : session === null ? (
+                    <SignIn />
+                ) : (
+                    <div className="flex h-full items-center justify-center">
+                        <LoadingIndicator size="md" />
+                    </div>
+                )}
+                <Toaster
+                    position="bottom-center"
+                    toastOptions={{
+                        unstyled: true,
+                        classNames: {
+                            toast: "flex w-90 items-start gap-3 rounded-xl bg-primary p-4 text-sm shadow-lg ring-1 ring-secondary_alt",
+                            title: "font-semibold text-secondary wrap-anywhere",
+                            description: "mt-0.5 text-tertiary wrap-anywhere",
+                            success: "[&_svg]:text-fg-success-primary",
+                            error: "[&_svg]:text-fg-error-primary",
+                        },
+                    }}
+                />
+            </RouterProvider>
+        </I18nProvider>
+    );
+}

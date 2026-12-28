@@ -1,7 +1,4 @@
-using System.Text;
-using System.Text.Json;
 using Azure;
-using Azure.Core;
 using Azure.Core.Pipeline;
 using Azure.Storage;
 using Azure.Storage.Blobs;
@@ -132,24 +129,5 @@ public sealed class AuthorizationTests(StorageFixture storage)
 
         var wrongAudience = new BlobServiceClient(endpoint, new FakeCredential("https://vault.azure.net"), options);
         await Expect.ErrorAsync(401, "AuthenticationFailed", () => wrongAudience.GetPropertiesAsync());
-    }
-
-    private sealed class FakeCredential(string audience) : TokenCredential
-    {
-        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken)
-        {
-            var now = DateTimeOffset.UtcNow;
-            var claims = new Dictionary<string, object>(StringComparer.Ordinal)
-            {
-                ["aud"] = audience, ["iss"] = "https://sts.windows.net/tenant/", ["nbf"] = now.AddMinutes(-1).ToUnixTimeSeconds(),
-                ["exp"] = now.AddHours(1).ToUnixTimeSeconds(), ["oid"] = Guid.Empty.ToString(), ["tid"] = Guid.Empty.ToString()
-            };
-            static string Encode(byte[] bytes) => System.Buffers.Text.Base64Url.EncodeToString(bytes);
-            var token = $"{Encode("{\"alg\":\"RS256\"}"u8.ToArray())}.{Encode(JsonSerializer.SerializeToUtf8Bytes(claims))}.{Encode(Encoding.ASCII.GetBytes("unsigned"))}";
-            return new AccessToken(token, now.AddHours(1));
-        }
-
-        public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(GetToken(requestContext, cancellationToken));
     }
 }

@@ -1,9 +1,9 @@
 # FileBlobEmulator
 
-An emulator for **Azure Blob, Queue and Table Storage** that is built to not lose data. It speaks the same protocol as Azurite and works with the Azure SDKs.
+An emulator for **Azure Storage** (blobs, Data Lake Gen2, file shares, queues and tables) that is built to not lose data. It speaks the same protocol as Azurite and works with the Azure SDKs.
 
 - A write is confirmed only after content and metadata are stored, on disk or in S3 and a database server.
-- No background job looks for unused content to delete. Only blocks that were never committed expire, after 7 days, as in Azure.
+- No background job looks for unused content to delete. Only blocks that were never committed expire, after 7 days as in Azure, and what you gave a time yourself, such as the days of soft delete.
 - Content can be in files or in S3, and metadata in SQLite, PostgreSQL, SQL Server or MySQL.
 - It is meant for development and tests with one server. Do not expose it to the internet.
 
@@ -12,6 +12,7 @@ An emulator for **Azure Blob, Queue and Table Storage** that is built to not los
 ```bash
 docker run -d --name storage \
   -p 127.0.0.1:10000:10000 -p 127.0.0.1:10001:10001 -p 127.0.0.1:10002:10002 \
+  -p 127.0.0.1:10003:10003 -p 127.0.0.1:10004:10004 -p 127.0.0.1:10005:10005 \
   -e BLOB_ACCOUNT_NAME=devstoreaccount1 \
   -e BLOB_ACCOUNT_KEY=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw== \
   -v storage-data:/app/blob-data \
@@ -20,17 +21,30 @@ docker run -d --name storage \
 
 ## Connect
 
-With the account above and the default ports, the short form works in every Azure SDK and tool:
+With the account above and the default ports, the short form works in the Azure SDKs for .NET, Python and JavaScript:
 
 ```
 UseDevelopmentStorage=true
 ```
 
-The long form, for another account or other ports:
+The long form works everywhere. It is needed for file shares, another account, other ports and the SDK for Go:
 
 ```
-DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=http://127.0.0.1:10000/<name>;QueueEndpoint=http://127.0.0.1:10001/<name>;TableEndpoint=http://127.0.0.1:10002/<name>;
+DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=http://127.0.0.1:10000/<name>;QueueEndpoint=http://127.0.0.1:10001/<name>;TableEndpoint=http://127.0.0.1:10002/<name>;FileEndpoint=http://127.0.0.1:10004/<name>;
 ```
+
+Data Lake has no port of its own. Its SDKs use the address of the blob service, `http://127.0.0.1:10000/<name>`.
+
+## Web Page
+
+![Blobs of a container with the preview of a JSON file](https://raw.githubusercontent.com/tieuanhquoc/FileBlobEmulator/master/docs/images/web-page-blobs.png)
+
+Open <http://localhost:10003> and sign in with the account key or a connection string. The page shows and changes containers, blobs, queues and tables: upload and download, metadata, tags, snapshots, SAS links, messages and entities with their types.
+
+- The key is checked by the server and is not kept in the browser. Signing in ends when the server restarts, or after 12 hours without use.
+- The page has the rights of the account key. Publish the port only where you would also give out the key, and use HTTPS when others can listen.
+- A proxy in front of it has to pass on the `Host` header unchanged. Otherwise the server takes the requests for those of a foreign page and refuses them.
+- When Docker publishes the services under other ports, enter those on the *Connection* page. SAS links and copied addresses use them then.
 
 ## Environment Variables
 
@@ -43,6 +57,11 @@ DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=h
 | `BLOB_PORTS` | Ports of the blob service, comma-separated | `10000` (image: `10000,8080`) |
 | `QUEUE_PORTS` | Ports of the queue service | `10001` |
 | `TABLE_PORTS` | Ports of the table service | `10002` |
+| `FILE_PORTS` | Ports of the file share service | `10004` |
+| `UI_PORT` | Port of the web page, `off` turns it off | `10003` |
+| `WEB_PORT` | Port of the [static website](https://github.com/tieuanhquoc/FileBlobEmulator#static-website), `off` turns it off | `10005` |
+| `BLOB_VERSIONING` | `true` keeps the old version of every blob that is changed or deleted | `false` |
+| `CONTAINER_RETENTION_DAYS` | Days during which a deleted container can be restored, up to 365 | `0` |
 | `LISTEN_ADDRESS` | IP address to listen on | `127.0.0.1` (image: `0.0.0.0`) |
 | `HTTPS_CERT_PATH` | PFX or PEM certificate. When set, all ports use HTTPS | none |
 | `HTTPS_KEY_PATH` | Private key of a PEM certificate | none |
@@ -69,7 +88,9 @@ Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_A
 
 | Service | Supported |
 |---------|-----------|
-| Blob | Block, append and page blobs, ranges, conditions, metadata, index tags, snapshots, leases, copy, tiers, batch, public containers, CORS, stored access policies |
+| Blob | Block, append and page blobs, ranges, conditions, metadata, index tags, snapshots, leases, copy, incremental copy, tiers, batch, public containers, CORS, stored access policies, [versions, soft delete, legal hold, retention and expiry](https://github.com/tieuanhquoc/FileBlobEmulator#protecting-blobs), [static website](https://github.com/tieuanhquoc/FileBlobEmulator#static-website) |
+| Data Lake Gen2 | Directories, append and flush, renaming files and directories, access control lists, on the port of the blob service and with the same data. See [limits](https://github.com/tieuanhquoc/FileBlobEmulator#file-shares-and-data-lake) |
+| File | Shares, directories, files, ranges, snapshots, leases, copy, renaming, SMB properties and permissions, stored access policies. Only the REST API, see [limits](https://github.com/tieuanhquoc/FileBlobEmulator#file-shares-and-data-lake) |
 | Queue | Queues, messages, visibility timeouts, time to live, stored access policies |
 | Table | Tables, entities, `$filter`, `$select`, `$top`, continuation, entity group transactions, stored access policies |
 
@@ -80,7 +101,17 @@ Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_A
 | Entra ID token | Needs HTTPS. Only lifetime, issuer and audience are checked, **not the signature**, so any token of that form gets full access |
 | No credentials | Refused, except for reading containers with public access |
 
-**Not supported:** file shares, Data Lake (`.dfs`), blob versioning, soft delete, object replication, encryption with customer keys, and copying from another server. Requests that depend on an unsupported header are refused instead of being ignored.
+Tried on 2026-12-25 against the Docker image with content on disk and SQLite, using [tests/clients](https://github.com/tieuanhquoc/FileBlobEmulator/tree/master/tests/clients):
+
+| Client | Versions (blobs, queues, tables, file shares, Data Lake) |
+|--------|----------|
+| .NET | 12.30.2, 12.28.2, 12.13.0, 12.28.1, 12.28.1 |
+| Python | 12.31.1, 12.18.2, 12.7.0, 12.27.1, 12.26.1 |
+| JavaScript | 12.34.0, 12.32.0, 13.3.2, 12.33.0, 12.31.0 |
+| Go | 1.8.4, 1.0.1, 1.4.2, 1.7.2, 1.7.1 |
+| Azure CLI | 2.82.0 |
+
+**Not supported:** mounting shares (SMB, NFS, SFTP), encryption with customer keys and scopes, copying from another server or from a file share to a blob, queries inside blobs, object replication, change feed, and SAS that is limited to one user, an encryption scope, or certain headers or query parameters. An option the server does not know is refused instead of being ignored.
 
 ## Persistent Storage
 
@@ -96,6 +127,18 @@ With `CONTENT_STORE=s3` and a database server the container keeps nothing itself
 `docker exec storage dotnet FileBlobEmulator.dll verify` compares metadata and content and changes nothing. The [README on GitHub](https://github.com/tieuanhquoc/FileBlobEmulator#s3-and-database-servers) has the details.
 
 ## Upgrading from Earlier Versions
+
+The first start of a version with file shares and Data Lake changes the database. **Earlier versions cannot open the store after that**, so back up the volume first.
+
+Options that earlier versions ignored are refused now, for example an encryption scope. A client that sends one gets the error `UnsupportedHeader` with the name of the option.
+
+Access is checked more strictly than before:
+
+- A SAS that writes, lists or copies index tags needs the permission for tags (`t`), like in Azure. Public access never shows tags.
+- A blob in the container `$root` can be reached through its short address only with a SAS for `$root`. Before, a SAS for a container with the same name as the blob opened it.
+- Parameters such as `rsct`, which change the headers of a download, only work in a service SAS or user delegation SAS, where they are signed.
+
+### From the Version without a Database
 
 The data format changed. The server does not start on a `blob-data` directory of the version that stored one file per blob, and leaves it untouched. Use an empty directory, and keep the old version if you still need that data.
 

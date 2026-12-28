@@ -10,6 +10,7 @@ namespace FileBlobEmulator.Http;
 public sealed class StorageRequest
 {
     private const string SecondarySuffix = "-secondary";
+    private static readonly string[] MomentParameters = ["snapshot", "versionid", "sharesnapshot"];
 
     private StorageRequest(HttpContext http, ServiceKind service, string rawPath, string rawQuery)
     {
@@ -53,6 +54,21 @@ public sealed class StorageRequest
     public string Endpoint =>
         $"{Http.Request.Scheme}://{Http.Request.Host}{(IsHostStyle ? "" : "/" + Account + (IsSecondary ? SecondarySuffix : ""))}";
 
+    /// <summary>
+    /// The address of a copy source for everyone who can read the copy. The signature of a SAS must not be kept.
+    /// </summary>
+    public string UrlWithoutToken()
+    {
+        var url = Endpoint + RawPath[(IsHostStyle ? 0 : RawPath.IndexOf('/', 1))..];
+        foreach (var name in MomentParameters)
+        {
+            if (Query(name) is { } moment)
+                return $"{url}?{name}={Uri.EscapeDataString(moment)}";
+        }
+
+        return url;
+    }
+
     public static StorageRequest Parse(HttpContext http, ServiceKind service, string configuredAccount)
     {
         var target = http.Features.Get<IHttpRequestFeature>()!.RawTarget;
@@ -64,6 +80,16 @@ public sealed class StorageRequest
         request.SplitPath(configuredAccount);
         return request;
     }
+
+    /// <summary>A request for one blob that does not come from a storage client. It has no query.</summary>
+    public static StorageRequest ForBlob(HttpContext http, string account, string container, string name) =>
+        new(http, ServiceKind.Blob, "", "") { Account = account, Resource = container, Item = name };
+
+    /// <summary>
+    /// Reads the single segment of the path as the name of a blob in the root container. Has to happen before the access
+    /// is checked. Otherwise a token for a container would open the root blob that has the same name.
+    /// </summary>
+    public void AddressRootBlob(string rootContainer) => (Resource, Item) = (rootContainer, Resource);
 
     /// <summary>The same request with the query of another one, for parts of a batch that share its token.</summary>
     public StorageRequest WithQueryOf(StorageRequest other)
@@ -77,10 +103,28 @@ public sealed class StorageRequest
 
     public bool HasQuery(string name) => _query.ContainsKey(name);
 
+    /// <summary>
+    /// The time in a query parameter that names a snapshot or a version, or null without the parameter. Anything else
+    /// than a time is refused, because the storage uses other values for rows a client may not address.
+    /// </summary>
+    public string? MomentQuery(string name)
+    {
+        if (!HasQuery(name))
+            return null;
+        var text = Query(name);
+        return DateTime.TryParseExact(text, "yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
+            ? text
+            : throw StorageException.InvalidQuery(name, text);
+    }
+
     /// <summary>Some SDKs send a space in a query value as a plus sign, for example in a SAS file name.</summary>
     public static string DecodeQueryValue(string value) => Uri.UnescapeDataString(value.Replace('+', ' '));
 
-    public string? Header(string name)
+    /// <summary>The value of a header. An empty one counts as missing, because some clients send every option they have.</summary>
+    public string? Header(string name) => SentHeader(name) is { Length: > 0 } value ? value : null;
+
+    /// <summary>The value as it was sent, for the headers whose empty value clears what is stored.</summary>
+    public string? SentHeader(string name)
     {
         var values = Http.Request.Headers[name];
         return values.Count == 0 ? null : values.ToString();
@@ -108,14 +152,16 @@ public sealed class StorageRequest
         {
             if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 continue;
-            var key = name[prefix.Length..];
-            if (key.Length == 0 || !(char.IsAsciiLetter(key[0]) || key[0] == '_') || !key.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
-                throw new StorageException(400, "InvalidMetadata", $"The metadata name '{key}' is invalid. Names must be C# identifiers.");
-            metadata[key] = value.ToString();
+            metadata[CheckMetadataName(name[prefix.Length..])] = value.ToString();
         }
 
         return metadata;
     }
+
+    public static string CheckMetadataName(string name) =>
+        name.Length > 0 && (char.IsAsciiLetter(name[0]) || name[0] == '_') && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
+            ? name
+            : throw new StorageException(400, "InvalidMetadata", $"The metadata name '{name}' is invalid. Names must be C# identifiers.");
 
     private static long? ParseLong(string? text, Func<StorageException> error)
     {

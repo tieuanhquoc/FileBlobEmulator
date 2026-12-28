@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -23,8 +21,9 @@ public sealed class EmulatorProcess : IAsyncDisposable
     {
         Root = root;
         Https = https;
-        var ports = FreePorts(3);
-        (BlobPort, QueuePort, TablePort) = (ports[0], ports[1], ports[2]);
+        var ports = TestPorts.Take(6);
+        (BlobPort, QueuePort, TablePort, UiPort, FilePort, WebPort) = (ports[0], ports[1], ports[2], ports[3], ports[4], ports[5]);
+        UiSetting = UiPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     public string Root { get; }
@@ -39,9 +38,20 @@ public sealed class EmulatorProcess : IAsyncDisposable
     public int BlobPort { get; }
     public int QueuePort { get; }
     public int TablePort { get; }
+    public int UiPort { get; }
+    public int FilePort { get; }
+    public int WebPort { get; }
+
+    /// <summary>What the server is told about its web page. Can be exchanged while the server is stopped.</summary>
+    public string UiSetting { get; set; }
+
+    /// <summary>More settings for the server. Can be changed while it is stopped.</summary>
+    public Dictionary<string, string> Settings { get; } = new(StringComparer.Ordinal);
+
     public string ConnectionString =>
         $"DefaultEndpointsProtocol=http;AccountName={TestAccount.Name};AccountKey={TestAccount.Key};BlobEndpoint=http://127.0.0.1:{BlobPort}/{TestAccount.Name};" +
-        $"QueueEndpoint=http://127.0.0.1:{QueuePort}/{TestAccount.Name};TableEndpoint=http://127.0.0.1:{TablePort}/{TestAccount.Name};";
+        $"QueueEndpoint=http://127.0.0.1:{QueuePort}/{TestAccount.Name};TableEndpoint=http://127.0.0.1:{TablePort}/{TestAccount.Name};" +
+        $"FileEndpoint=http://127.0.0.1:{FilePort}/{TestAccount.Name};";
     public string Output { get { lock (_output) return _output.ToString(); } }
 
     public static async Task<EmulatorProcess> StartAsync(bool https = false)
@@ -98,6 +108,8 @@ public sealed class EmulatorProcess : IAsyncDisposable
             await Task.Delay(50);
         }
 
+        // Nobody gets this server, so nobody else would stop it.
+        await KillAsync();
         throw new TimeoutException("The server did not become healthy: " + Output);
     }
 
@@ -145,6 +157,22 @@ public sealed class EmulatorProcess : IAsyncDisposable
     {
         _process!.Kill();
         await _process.WaitForExitAsync();
+    }
+
+    /// <summary>
+    /// Kills the process while clients work, at a random moment after they got enough done. After a fixed time, a server
+    /// with a slow database has done hardly anything, and the test proves nothing.
+    /// </summary>
+    /// <param name="done">How much the clients have got done so far.</param>
+    /// <param name="enough">How much of it has to be done after this call.</param>
+    public async Task KillDuringWorkAsync(Func<long> done, int enough)
+    {
+        var (start, watch) = (done(), Stopwatch.StartNew());
+        // The test itself complains when there was too little work.
+        while (done() - start < enough && watch.Elapsed < TimeSpan.FromMinutes(1))
+            await Task.Delay(10);
+        await Task.Delay(Random.Shared.Next(0, 500));
+        await KillAsync();
     }
 
     /// <summary>A server that crashed would otherwise only look like one that refuses requests.</summary>
@@ -219,7 +247,12 @@ public sealed class EmulatorProcess : IAsyncDisposable
         Set("BLOB_PORTS", BlobPort);
         Set("QUEUE_PORTS", QueuePort);
         Set("TABLE_PORTS", TablePort);
+        Set("FILE_PORTS", FilePort);
+        Set("UI_PORT", UiSetting);
+        Set("WEB_PORT", WebPort);
         foreach (var (name, value) in Database.Settings.Concat(Content.Settings))
+            Set(name, value);
+        foreach (var (name, value) in Settings)
             Set(name, value);
         if (Https)
         {
@@ -238,15 +271,5 @@ public sealed class EmulatorProcess : IAsyncDisposable
         _thumbprint = certificate.Thumbprint;
         File.WriteAllText(Path.Combine(Root, "cert.pem"), certificate.ExportCertificatePem());
         File.WriteAllText(Path.Combine(Root, "key.pem"), key.ExportPkcs8PrivateKeyPem());
-    }
-
-    private static List<int> FreePorts(int count)
-    {
-        // All are held open together, otherwise the same port could be handed out twice.
-        var listeners = Enumerable.Range(0, count).Select(_ => new TcpListener(IPAddress.Loopback, 0)).ToList();
-        listeners.ForEach(listener => listener.Start());
-        var ports = listeners.ConvertAll(listener => ((IPEndPoint)listener.LocalEndpoint).Port);
-        listeners.ForEach(listener => listener.Dispose());
-        return ports;
     }
 }

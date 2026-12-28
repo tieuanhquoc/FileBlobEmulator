@@ -1,6 +1,7 @@
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
+using Azure.Storage.Sas;
 using FileBlobEmulator.Tests.Support;
 
 namespace FileBlobEmulator.Tests.Blobs;
@@ -110,5 +111,30 @@ public sealed class ContainerTests(StorageFixture storage)
         await Expect.ErrorAsync(412, "LeaseIdMissing", () => container.DeleteAsync());
         await container.DeleteAsync(new BlobRequestConditions { LeaseId = lease.LeaseId });
         Assert.False(await container.ExistsAsync());
+    }
+
+    /// <summary>Each request changes one setting and keeps the others, also when they arrive together.</summary>
+    [Fact]
+    public async Task Service_settings_that_are_changed_at_once_do_not_undo_each_other()
+    {
+        await using var server = await EmulatorProcess.StartAsync();
+        var account = new AccountSasBuilder(AccountSasPermissions.All, DateTimeOffset.UtcNow.AddHours(1), AccountSasServices.Blobs, AccountSasResourceTypes.All)
+            .ToSasQueryParameters(storage.Credential);
+        var url = $"http://127.0.0.1:{server.BlobPort}/{TestAccount.Name}?restype=service&comp=properties&{account}";
+        for (var days = 1; days <= 40; days++)
+        {
+            await Task.WhenAll(
+                SetAsync($"<DeleteRetentionPolicy><Enabled>true</Enabled><Days>{days}</Days></DeleteRetentionPolicy>"),
+                SetAsync($"<Cors><CorsRule><AllowedOrigins>http://{days}</AllowedOrigins><AllowedMethods>GET</AllowedMethods><AllowedHeaders /><ExposedHeaders /><MaxAgeInSeconds>{days}</MaxAgeInSeconds></CorsRule></Cors>"));
+            var saved = await storage.Http.GetStringAsync(url);
+            Assert.Contains($"<Days>{days}</Days>", saved, StringComparison.Ordinal);
+            Assert.Contains($"http://{days}<", saved, StringComparison.Ordinal);
+        }
+
+        async Task SetAsync(string settings)
+        {
+            using var response = await storage.Http.PutAsync(url, new StringContent($"<StorageServiceProperties>{settings}</StorageServiceProperties>"));
+            Assert.Equal(System.Net.HttpStatusCode.Accepted, response.StatusCode);
+        }
     }
 }

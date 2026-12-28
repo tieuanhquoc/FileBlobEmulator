@@ -6,7 +6,8 @@ namespace FileBlobEmulator.Tests.Support;
 
 /// <summary>
 /// The storage service under test, shared by all conformance tests. Set TEST_ENDPOINTS to
-/// "blob-url,queue-url,table-url" to run the same tests against Azurite or a container instead.
+/// "blob-url,queue-url,table-url,file-url" to run the same tests against a container instead. Azurite has no file shares, without
+/// their URL the tests of them fail.
 /// </summary>
 public sealed class StorageFixture : IAsyncLifetime
 {
@@ -15,6 +16,7 @@ public sealed class StorageFixture : IAsyncLifetime
     public Uri BlobEndpoint { get; private set; } = null!;
     public Uri QueueEndpoint { get; private set; } = null!;
     public Uri TableEndpoint { get; private set; } = null!;
+    public Uri FileEndpoint { get; private set; } = null!;
     public StorageSharedKeyCredential Credential { get; } = new(TestAccount.Name, TestAccount.Key);
     public BlobServiceClient Blobs { get; private set; } = null!;
 
@@ -27,6 +29,7 @@ public sealed class StorageFixture : IAsyncLifetime
         {
             var urls = external.Split(',');
             (BlobEndpoint, QueueEndpoint, TableEndpoint) = (new Uri(urls[0]), new Uri(urls[1]), new Uri(urls[2]));
+            FileEndpoint = urls.Length > 3 ? new Uri(urls[3]) : null!;
         }
         else
         {
@@ -34,6 +37,7 @@ public sealed class StorageFixture : IAsyncLifetime
             BlobEndpoint = Endpoint(_server.BlobPort);
             QueueEndpoint = Endpoint(_server.QueuePort);
             TableEndpoint = Endpoint(_server.TablePort);
+            FileEndpoint = Endpoint(_server.FilePort);
         }
 
         Blobs = new BlobServiceClient(BlobEndpoint, Credential, BlobOptions());

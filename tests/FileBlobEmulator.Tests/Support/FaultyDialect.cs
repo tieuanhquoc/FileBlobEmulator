@@ -32,6 +32,8 @@ public sealed class FaultyDialect(SqlDialect inner) : SqlDialect
     public override DbConnection Connect(bool forWriting) => inner.Connect(FailOr(ref _connects, forWriting));
     public override void BeginRead(DbConnection connection) => inner.BeginRead(FailOr(ref _readTransactions, connection));
     public override DatabaseState Inspect() => inner.Inspect();
+    // PrepareSchema of the inner dialect uses its own.
+    protected override IReadOnlyDictionary<string, string> TypeNames => throw new NotSupportedException();
     public override void PrepareSchema(long version) => inner.PrepareSchema(version);
     public override string ReturningId(string insert) => inner.ReturningId(insert);
     public override DbParameter Parameter(int number, object? value) => inner.Parameter(number, value);

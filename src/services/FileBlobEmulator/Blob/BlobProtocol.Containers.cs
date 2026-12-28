@@ -1,8 +1,7 @@
-using System.Globalization;
-using System.Xml.Linq;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
 using FileBlobEmulator.Storage.Metadata;
+using static FileBlobEmulator.Http.LeaseProtocol;
 using static FileBlobEmulator.Http.ProtocolParts;
 
 namespace FileBlobEmulator.Blob;
@@ -10,26 +9,30 @@ namespace FileBlobEmulator.Blob;
 /// <summary>Operations on one container.</summary>
 public sealed partial class BlobProtocol
 {
-    private static readonly HashSet<string> SystemContainers = new(StringComparer.Ordinal) { RootContainer, "$web", "$logs" };
+    private const string DeletedNameHeader = "x-ms-deleted-container-name";
+    private const string DeletedVersionHeader = "x-ms-deleted-container-version";
+
+    private static readonly HashSet<string> SystemContainers = new(StringComparer.Ordinal) { RootContainer, Website.Container, "$logs" };
 
     private async Task CreateContainer(StorageRequest request, Grant grant)
     {
         var name = request.Resource!;
         if (!SystemContainers.Contains(name))
             ResourceName.Check(name);
-        var row = new ContainerRow(0, name, storage.NextETag(), request.Now, request.Metadata(), PublicAccessOf(request), [], null);
+        var row = new ContainerRow(0, name, storage.NextETag(), request.Now, MetadataOf(request), PublicAccessOf(request), [], null);
         await storage.Database.WriteAsync(db =>
         {
             if (db.FindContainer(name) is not null)
                 throw new StorageException(409, "ContainerAlreadyExists", "The specified container already exists.");
-            db.Execute("INSERT INTO containers(name, etag, last_modified, metadata, public_access, acl) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                db.Key(name), row.ETag, row.LastModified.Ticks, Json.Save(row.Metadata), row.PublicAccess, AccessPolicies.Empty);
+            db.InsertContainer(row);
         });
         WriteVersionHeaders(request.Http.Response, row.ETag, row.LastModified);
         request.Http.Response.StatusCode = 201;
     }
 
-    private async Task GetContainerProperties(StorageRequest request, Grant grant)
+    private async Task GetContainerProperties(StorageRequest request, Grant grant) => await ReadContainerAsync(request);
+
+    private async Task<ContainerRow> ReadContainerAsync(StorageRequest request)
     {
         var row = await storage.Database.ReadAsync(db => db.GetContainer(request.Resource));
         Lease.CheckRead(row.Lease, request.Header("x-ms-lease-id"), "Container", request.Now);
@@ -42,21 +45,45 @@ public sealed partial class BlobProtocol
         headers["x-ms-has-immutability-policy"] = "false";
         headers["x-ms-has-legal-hold"] = "false";
         request.Http.Response.ContentLength = 0;
+        return row;
     }
 
     private async Task DeleteContainer(StorageRequest request, Grant grant)
     {
         await ChangeContainer(request, (db, row) =>
         {
-            db.DeleteContainer(row.Id);
+            if (db.HasProtectedBlobs(row.Id, request.Now))
+                throw new StorageException(409, "ContainerProtectedFromDeletion", "The container has blobs with a legal hold or a retention date and can't be deleted.");
+            if (options.ContainerRetentionDays > 0)
+                db.MoveContainer(row.Id, ContainerRow.DeletedName(row.Name, storage.NextTick()), request.Now.AddDays(options.ContainerRetentionDays));
+            else
+                db.DeleteContainer(row.Id);
             return null;
         });
         request.Http.Response.StatusCode = 202;
     }
 
+    private async Task RestoreContainer(StorageRequest request, Grant grant)
+    {
+        var name = request.Resource!;
+        if (!SystemContainers.Contains(name))
+            ResourceName.Check(name);
+        var deletedName = request.Header(DeletedNameHeader) ?? throw StorageException.MissingHeader(DeletedNameHeader);
+        var version = request.Header(DeletedVersionHeader) ?? throw StorageException.MissingHeader(DeletedVersionHeader);
+        await storage.Database.WriteAsync(db =>
+        {
+            if (db.FindContainer(name) is not null)
+                throw new StorageException(409, "ContainerAlreadyExists", "The specified container already exists.");
+            var deleted = db.FindDeletedContainer(deletedName, version, request.Now) ??
+                          throw new StorageException(409, "ContainerNotFound", "There is no deleted container with this name and version that can be restored.");
+            db.MoveContainer(deleted.Id, name, null);
+        });
+        request.Http.Response.StatusCode = 201;
+    }
+
     private async Task SetContainerMetadata(StorageRequest request, Grant grant)
     {
-        var metadata = request.Metadata();
+        var metadata = MetadataOf(request);
         await ChangeContainer(request, (_, row) => row with { Metadata = metadata });
     }
 
@@ -115,51 +142,6 @@ public sealed partial class BlobProtocol
         });
         if (saved is not null)
             WriteVersionHeaders(request.Http.Response, saved.ETag, saved.LastModified);
-    }
-
-    private sealed record LeaseResult(Lease? Lease, int Status, int? RemainingSeconds = null);
-
-    private static LeaseResult ApplyLease(StorageRequest request, Lease? current)
-    {
-        var action = request.Header("x-ms-lease-action");
-#pragma warning disable CA1308 // Protocol values are lower case.
-        return action?.ToLowerInvariant() switch
-#pragma warning restore CA1308
-        {
-            "acquire" => new LeaseResult(Lease.Acquire(current, request.LongHeader("x-ms-lease-duration"), request.Header("x-ms-proposed-lease-id"), request.Now), 201),
-            "renew" => new LeaseResult(Lease.Renew(current, LeaseId(), request.Now), 200),
-            "change" => new LeaseResult(Lease.Change(current, LeaseId(),
-                request.Header("x-ms-proposed-lease-id") ?? throw StorageException.MissingHeader("x-ms-proposed-lease-id"), request.Now), 200),
-            "release" => new LeaseResult(Lease.Release(current, LeaseId()), 200),
-            "break" => Break(),
-            _ => throw StorageException.InvalidHeader("x-ms-lease-action", action)
-        };
-
-        string LeaseId() => request.Header("x-ms-lease-id") ?? throw StorageException.MissingHeader("x-ms-lease-id");
-
-        LeaseResult Break()
-        {
-            var (lease, remaining) = Lease.Break(current, request.LongHeader("x-ms-lease-break-period"), request.Now);
-            return new LeaseResult(lease, 202, remaining);
-        }
-    }
-
-    private static void WriteLeaseResult(HttpResponse response, LeaseResult result)
-    {
-        response.StatusCode = result.Status;
-        if (result.RemainingSeconds is { } seconds)
-            response.Headers["x-ms-lease-time"] = seconds.ToString(CultureInfo.InvariantCulture);
-        else if (result.Lease is not null)
-            response.Headers["x-ms-lease-id"] = result.Lease.Id;
-    }
-
-    private static void WriteLeaseHeaders(IHeaderDictionary headers, Lease? lease, DateTimeOffset now)
-    {
-        var (status, state, duration) = LeaseText(lease, now);
-        headers["x-ms-lease-status"] = status;
-        headers["x-ms-lease-state"] = state;
-        if (duration is not null)
-            headers["x-ms-lease-duration"] = duration;
     }
 
     private static string? PublicAccessOf(StorageRequest request) => request.Header("x-ms-blob-public-access") switch

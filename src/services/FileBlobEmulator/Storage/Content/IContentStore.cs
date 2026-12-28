@@ -44,7 +44,10 @@ public interface IContentStore : IAsyncDisposable
     /// <param name="knownIds">Loads the ids the metadata knows, including those that are waiting to be deleted.</param>
     Task<RecoveryReport> RecoverAsync(Func<Task<KnownChunks>> knownIds);
 
-    /// <summary>Lists all chunks in any order. Only <see cref="StoreVerification"/> needs it, and it deletes nothing.</summary>
+    /// <summary>
+    /// Lists all chunks in any order. Only <see cref="StoreVerification"/> needs it, and it deletes nothing. A server can
+    /// add and delete chunks meanwhile, and those may be listed or not.
+    /// </summary>
     IAsyncEnumerable<StoredContent> ListAsync();
 }
 

@@ -6,7 +6,7 @@ namespace FileBlobEmulator.Storage.Metadata;
 internal static class Schema
 {
     /// <summary>Raise this when a table changes, and add the migration of every dialect next to it.</summary>
-    public const long Version = 2;
+    public const long Version = 3;
 
     /// <summary>
     /// Snapshot value of a base blob. It sorts after every timestamp, so a listing in key order returns the
@@ -20,8 +20,8 @@ internal static class Schema
     public const int EntityKeyBytes = 400;
 
     /// <summary>
-    /// The words in braces are types, see <see cref="RemoteDialect.TypeNames"/>. Names a client chooses are always
-    /// keys, so that no database applies its own rules for case, accents or spaces to them.
+    /// Version 2, as it was released. The words in braces are types, see <see cref="SqlDialect.TypeNames"/>. Names a
+    /// client chooses are always keys, so that no database applies its own rules for case, accents or spaces to them.
     /// </summary>
     public static readonly string[] RemoteStatements =
     [
@@ -31,7 +31,7 @@ internal static class Schema
         "{create} writer(id {int} NOT NULL PRIMARY KEY, epoch {int} NOT NULL, batch {id} NOT NULL, last_tick {int} NOT NULL)",
         "{create} service_properties(service {id} NOT NULL PRIMARY KEY, xml {text} NOT NULL)",
 
-        // Content. extents and blocks are the only references to it.
+        // Content. ChunkReferences names every table that refers to it.
         "{create} chunks(id {id} NOT NULL PRIMARY KEY, length {int} NOT NULL)",
         "{create} pending_deletes(sequence {identity}, chunk_id {id} NOT NULL)",
         """
@@ -126,6 +126,79 @@ internal static class Schema
           properties {text} NOT NULL,
           PRIMARY KEY(table_id, partition_key, row_key),
           FOREIGN KEY(table_id) REFERENCES tables(id))
+        """
+    ];
+
+    /// <summary>
+    /// Runs on every database, for new stores as well as old ones. MySQL commits each statement at once, so all of them
+    /// have to work a second time after a start that was interrupted, see <see cref="MySqlDialect"/>.
+    /// </summary>
+    public static readonly string[] ToVersion3 =
+    [
+        // Set for something that was deleted and can still be restored: when it is gone for good.
+        "ALTER TABLE containers ADD expires {int}",
+        // Owner and access control list of the root directory. Those of every other path are in blobs.state.
+        "ALTER TABLE containers ADD root_access {text}",
+        "ALTER TABLE blobs ADD expires {int}",
+        // Until then nothing may change or delete the blob. A legal hold has no end.
+        "ALTER TABLE blobs ADD protected_until {int}",
+        "CREATE INDEX containers_by_expiry ON containers(expires)",
+        "CREATE INDEX blobs_by_expiry ON blobs(expires)",
+
+        // A snapshot of a share is a row of its own, with copies of the items and extents.
+        """
+        {create} shares(
+          id {identity},
+          name {short} NOT NULL,
+          snapshot {short} NOT NULL,
+          etag {id} NOT NULL,
+          last_modified {int} NOT NULL,
+          metadata {text} NOT NULL,
+          quota {int} NOT NULL,
+          state {text} NOT NULL,
+          acl {text} NOT NULL,
+          lease {text},
+          UNIQUE(name, snapshot))
+        """,
+        // parent is the item_id of the directory, so moving a directory changes one row. name is the upper-case form,
+        // because names of files do not depend on case. label is what the client wrote.
+        """
+        {create} share_items(
+          share_id {int} NOT NULL,
+          item_id {int} NOT NULL,
+          parent {int} NOT NULL,
+          name {name} NOT NULL,
+          label {text} NOT NULL,
+          type {id} NOT NULL,
+          length {int} NOT NULL,
+          etag {id} NOT NULL,
+          last_modified {int} NOT NULL,
+          state {text} NOT NULL,
+          lease {text},
+          PRIMARY KEY(share_id, item_id),
+          UNIQUE(share_id, parent, name),
+          FOREIGN KEY(share_id) REFERENCES shares(id))
+        """,
+        """
+        {create} share_extents(
+          share_id {int} NOT NULL,
+          item_id {int} NOT NULL,
+          "offset" {int} NOT NULL,
+          length {int} NOT NULL,
+          chunk_id {id} NOT NULL,
+          chunk_offset {int} NOT NULL,
+          PRIMARY KEY(share_id, item_id, "offset"),
+          FOREIGN KEY(share_id, item_id) REFERENCES share_items(share_id, item_id),
+          FOREIGN KEY(chunk_id) REFERENCES chunks(id))
+        """,
+        "CREATE INDEX share_extents_by_chunk ON share_extents(chunk_id)",
+        """
+        {create} share_permissions(
+          share_id {int} NOT NULL,
+          id {id} NOT NULL,
+          sddl {text} NOT NULL,
+          PRIMARY KEY(share_id, id),
+          FOREIGN KEY(share_id) REFERENCES shares(id))
         """
     ];
 }

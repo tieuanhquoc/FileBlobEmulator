@@ -12,17 +12,36 @@ namespace FileBlobEmulator.Blob;
 internal static class BlobRepository
 {
     public static ContainerRow? FindContainer(this Db db, string name) => db.First(
-        $"SELECT {ContainerRow.Columns} FROM containers WHERE name = ?1", ContainerRow.Map, db.Key(name));
+        $"SELECT {ContainerRow.Columns} FROM containers WHERE name = ?1 AND expires IS NULL", ContainerRow.Map, db.Key(name));
 
     public static ContainerRow GetContainer(this Db db, string? name) => db.FindContainer(name ?? "") ??
         throw new StorageException(404, "ContainerNotFound", "The specified container does not exist.");
 
-    /// <summary>Containers after a name in listing order, at most <paramref name="count"/>.</summary>
-    public static List<ContainerRow> ContainersAfter(this Db db, string prefix, string marker, int count) =>
+    /// <summary>A deleted container that can still be restored.</summary>
+    public static ContainerRow? FindDeletedContainer(this Db db, string name, string version, DateTimeOffset now) => db.First(
+        $"SELECT {ContainerRow.Columns} FROM containers WHERE name = ?1 AND expires > ?2",
+        ContainerRow.Map, db.Key(ContainerRow.DeletedName(name, version)), now.Ticks);
+
+    /// <summary>Containers after a key in listing order, at most <paramref name="count"/>.</summary>
+    public static List<ContainerRow> ContainersAfter(this Db db, string prefix, string marker, bool deleted, DateTimeOffset now, int count) =>
         KeyOrder.Pages<ContainerRow>((last, size) => db.Query(
-                $"SELECT {ContainerRow.Columns} FROM containers WHERE name >= ?1 AND name > ?2 ORDER BY name LIMIT ?3",
-                ContainerRow.Map, db.Key(prefix), db.Key(last?.Name ?? marker), (long)size), Math.Min(count, KeyOrder.PageSize))
+                $"""
+                 SELECT {ContainerRow.Columns} FROM containers
+                 WHERE name >= ?1 AND name > ?2 AND (expires IS NULL OR (?3 = 1 AND expires > ?4)) ORDER BY name LIMIT ?5
+                 """, ContainerRow.Map, db.Key(prefix), db.Key(last?.Name ?? marker), deleted ? 1L : 0L, now.Ticks, (long)size),
+                Math.Min(count, KeyOrder.PageSize))
             .TakeWhile(row => row.Name.StartsWith(prefix, StringComparison.Ordinal)).Take(count).ToList();
+
+    public static void InsertContainer(this WriteDb db, ContainerRow row) => db.Execute(
+        "INSERT INTO containers(name, etag, last_modified, metadata, public_access, acl) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+        db.Key(row.Name), row.ETag, row.LastModified.Ticks, Json.Save(row.Metadata), row.PublicAccess, AccessPolicies.Save(row.Policies));
+
+    /// <summary>Hides a container under another name until it expires, or brings it back.</summary>
+    public static void MoveContainer(this WriteDb db, long id, string name, DateTimeOffset? expires) => db.Execute(
+        "UPDATE containers SET name = ?2, expires = ?3, lease = NULL WHERE id = ?1", id, db.Key(name), expires?.Ticks);
+
+    public static bool HasProtectedBlobs(this Db db, long containerId, DateTimeOffset now) => db.Scalar<long>(
+        "SELECT COUNT(*) FROM blobs WHERE container_id = ?1 AND protected_until > ?2", containerId, now.Ticks) > 0;
 
     public static void SaveContainer(this WriteDb db, ContainerRow row) => db.Execute(
         "UPDATE containers SET etag = ?2, last_modified = ?3, metadata = ?4, public_access = ?5, acl = ?6, lease = ?7 WHERE id = ?1",
@@ -42,12 +61,93 @@ internal static class BlobRepository
         db.ReleaseChunks(chunks);
     }
 
-    public static BlobRow? FindBlob(this Db db, long containerId, string name, string? snapshot = null) => db.First(
+    /// <param name="db">Any connection.</param>
+    /// <param name="containerId">Container of the blob.</param>
+    /// <param name="name">Name of the blob.</param>
+    /// <param name="key">A snapshot or one of <see cref="BlobKeys"/>, the blob itself when it is null.</param>
+    public static BlobRow? FindBlob(this Db db, long containerId, string name, string? key = null) =>
+        db.FindRow(containerId, name, key) is { } row && !row.IsExpired(DateTimeOffset.UtcNow) ? row : null;
+
+    /// <summary>Also finds a blob that has expired and still takes up its name.</summary>
+    public static BlobRow? FindRow(this Db db, long containerId, string name, string? key = null) => db.First(
         $"SELECT {BlobRow.Columns} FROM blobs WHERE container_id = ?1 AND name = ?2 AND snapshot = ?3",
-        BlobRow.Map, containerId, db.Key(name), db.Key(snapshot ?? Schema.BaseBlob));
+        BlobRow.Map, containerId, db.Key(name), db.Key(key ?? Schema.BaseBlob));
+
+    /// <summary>The blob itself. One that has expired is removed first, so that its name can be used again.</summary>
+    public static BlobRow? FindLiving(this WriteDb db, long containerId, string name, DateTimeOffset now)
+    {
+        var row = db.FindRow(containerId, name);
+        if (row?.IsExpired(now) != true)
+            return row;
+        db.RemoveExpired(row, now);
+        return null;
+    }
+
+    /// <summary>What was kept of a blob under one of the prefixes in <see cref="BlobKeys"/>, oldest first.</summary>
+    public static List<BlobRow> Kept(this Db db, long containerId, string name, string prefix) => db.Query(
+        $"SELECT {BlobRow.Columns} FROM blobs WHERE container_id = ?1 AND name = ?2 AND snapshot > ?3 AND snapshot < ?4 ORDER BY snapshot",
+        BlobRow.Map, containerId, db.Key(name), db.Key(prefix), db.Key(prefix + "~"));
+
+    /// <summary>Changes what a row is. Its content and its ETag stay, so a download that is running can go on.</summary>
+    public static void MoveBlob(this WriteDb db, BlobRow row, string key, BlobState state, DateTimeOffset? expires) => db.Execute(
+        "UPDATE blobs SET snapshot = ?2, state = ?3, expires = ?4, lease = NULL WHERE id = ?1",
+        row.Id, db.Key(key), Json.Save(state), expires?.Ticks);
+
+    /// <summary>Gives a row another name. Leases do not move along.</summary>
+    public static void RenameBlob(this WriteDb db, long id, long containerId, string name) => db.Execute(
+        "UPDATE blobs SET container_id = ?2, name = ?3, full_name = ?4, lease = NULL WHERE id = ?1",
+        id, containerId, db.Key(name), db.Names.Full(name));
+
+    /// <summary>Gives staged blocks to another blob. Blocks that wait there for a commit are dropped.</summary>
+    public static void RenameBlocks(this WriteDb db, long fromContainerId, string from, long toContainerId, string to)
+    {
+        db.DeleteBlocks(toContainerId, to);
+        db.Execute("UPDATE blocks SET container_id = ?3, blob_name = ?4, full_name = ?5 WHERE container_id = ?1 AND blob_name = ?2",
+            fromContainerId, db.Key(from), toContainerId, db.Key(to), db.Names.Full(to));
+    }
+
+    public static void SaveRootAccess(this WriteDb db, long containerId, PathAccess access) =>
+        db.Execute("UPDATE containers SET root_access = ?2 WHERE id = ?1", containerId, Json.Save(access));
+
+    /// <summary>Removes a blob that has expired, and its snapshots, which nobody could reach through it any more.</summary>
+    public static void RemoveExpired(this WriteDb db, BlobRow row, DateTimeOffset now)
+    {
+        if (row.Kind is BlobKind.Current)
+        {
+            foreach (var snapshot in db.Snapshots(row.ContainerId, row.Name).Where(snapshot => !(snapshot.State.ProtectedUntil() > now.Ticks)))
+                db.DeleteBlob(snapshot.Id);
+        }
+
+        db.DeleteBlob(row.Id);
+    }
+
+    /// <summary>
+    /// Deletes what has expired, at most <paramref name="limit"/> rows. It looks only at the time that was set for a
+    /// blob or container, never at whether something seems to be used. Returns the number of deleted rows.
+    /// </summary>
+    public static int DeleteExpired(this WriteDb db, DateTimeOffset now, int limit)
+    {
+        var blobs = db.Query(
+            $"""
+             SELECT {BlobRow.Columns} FROM blobs WHERE expires <= ?1 AND (protected_until IS NULL OR protected_until <= ?1)
+             ORDER BY expires LIMIT ?2
+             """, BlobRow.Map, now.Ticks, (long)limit);
+        foreach (var blob in blobs)
+            db.RemoveExpired(blob, now);
+        if (blobs.Count > 0)
+            return blobs.Count;
+
+        // A container can hold any number of blobs, so each gets a transaction of its own.
+        var containers = db.Query("SELECT id FROM containers WHERE expires <= ?1 ORDER BY expires LIMIT ?2", row => row.GetInt64(0), now.Ticks, 1L);
+        foreach (var container in containers)
+            db.DeleteContainer(container);
+        return containers.Count;
+    }
 
     public static BlobRow GetBlob(this Db db, long containerId, string name, string? snapshot = null) =>
-        db.FindBlob(containerId, name, snapshot) ?? throw new StorageException(404, "BlobNotFound", "The specified blob does not exist.");
+        db.FindBlob(containerId, name, snapshot) ?? throw BlobNotFound();
+
+    public static StorageException BlobNotFound() => new(404, "BlobNotFound", "The specified blob does not exist.");
 
     /// <summary>Snapshots of a blob, oldest first, without the blob itself.</summary>
     public static List<BlobRow> Snapshots(this Db db, long containerId, string name) => db.Query(
@@ -64,9 +164,10 @@ internal static class BlobRepository
             SELECT blobs.id, containers.name, blobs.name, blobs.full_name, blobs.tags
             FROM blobs JOIN containers ON containers.id = blobs.container_id
             WHERE blobs.id > ?1 AND blobs.snapshot = ?2 AND blobs.tags <> '{}' AND (?3 = 0 OR blobs.container_id = ?3)
-            ORDER BY blobs.id LIMIT ?4
+              AND containers.expires IS NULL AND (blobs.expires IS NULL OR blobs.expires > ?4 OR blobs.protected_until > ?4)
+            ORDER BY blobs.id LIMIT ?5
             """, row => new TaggedBlob(row.GetInt64(0), KeyCodec.Read(row, 1), KeyCodec.Read(row, 2, 3), Json.Map(row.GetString(4))),
-            last?.Id ?? afterId, db.Key(Schema.BaseBlob), containerId ?? 0L, (long)size));
+            last?.Id ?? afterId, db.Key(Schema.BaseBlob), containerId ?? 0L, DateTimeOffset.UtcNow.Ticks, (long)size));
 
     /// <summary>Every content change gives a new ETag, so an equal ETag means equal content.</summary>
     public static string? ETagOf(this Db db, long blobId) => db.Scalar<string>("SELECT etag FROM blobs WHERE id = ?1", blobId);
@@ -78,20 +179,22 @@ internal static class BlobRepository
         {
             var id = db.Insert(
                 """
-                INSERT INTO blobs(container_id, name, full_name, snapshot, type, length, etag, created, last_modified, headers, metadata, tags, state, lease)
-                VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                INSERT INTO blobs(container_id, name, full_name, snapshot, type, length, etag, created, last_modified, headers, metadata, tags,
+                  state, lease, expires, protected_until)
+                VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                 """, row.ContainerId, db.Key(row.Name), db.Names.Full(row.Name), db.Key(row.Snapshot), row.Type, row.Length, row.ETag,
                 row.Created.Ticks, row.LastModified.Ticks, Json.Save(row.Headers), Json.Save(row.Metadata), Json.Save(row.Tags),
-                Json.Save(row.State), Lease.Save(row.Lease));
+                Json.Save(row.State), Lease.Save(row.Lease), row.Expires?.Ticks, row.State.ProtectedUntil());
             return row with { Id = id };
         }
 
         db.Execute(
             """
             UPDATE blobs SET type = ?2, length = ?3, etag = ?4, created = ?5, last_modified = ?6, headers = ?7, metadata = ?8,
-              tags = ?9, state = ?10, lease = ?11 WHERE id = ?1
+              tags = ?9, state = ?10, lease = ?11, expires = ?12, protected_until = ?13 WHERE id = ?1
             """, row.Id, row.Type, row.Length, row.ETag, row.Created.Ticks, row.LastModified.Ticks, Json.Save(row.Headers),
-            Json.Save(row.Metadata), Json.Save(row.Tags), Json.Save(row.State), Lease.Save(row.Lease));
+            Json.Save(row.Metadata), Json.Save(row.Tags), Json.Save(row.State), Lease.Save(row.Lease), row.Expires?.Ticks,
+            row.State.ProtectedUntil());
         return row;
     }
 
@@ -110,10 +213,18 @@ internal static class BlobRepository
         "INSERT INTO extents VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
         blobId, extent.Offset, extent.Length, extent.ChunkId, extent.ChunkOffset, extent.BlockId);
 
-    /// <summary>Lets another blob share the same content.</summary>
-    public static void CopyExtents(this WriteDb db, long fromBlobId, long toBlobId) => db.Execute(
-        """INSERT INTO extents SELECT ?2, "offset", length, chunk_id, chunk_offset, block_id FROM extents WHERE blob_id = ?1""",
-        fromBlobId, toBlobId);
+    /// <summary>
+    /// Lets another blob share the same content. The caller read the source before, and making room for the new blob can
+    /// have removed it since. Without its extents the copy would read as zeros, so that is refused.
+    /// </summary>
+    public static void CopyExtents(this WriteDb db, long fromBlobId, long toBlobId)
+    {
+        if (db.ETagOf(fromBlobId) is null)
+            throw BlobNotFound();
+        db.Execute(
+            """INSERT INTO extents SELECT ?2, "offset", length, chunk_id, chunk_offset, block_id FROM extents WHERE blob_id = ?1""",
+            fromBlobId, toBlobId);
+    }
 
     public static void ReplaceExtents(this WriteDb db, long blobId, IEnumerable<Extent> extents)
     {
@@ -132,10 +243,8 @@ internal static class BlobRepository
         foreach (var extent in touched)
         {
             db.Execute("""DELETE FROM extents WHERE blob_id = ?1 AND "offset" = ?2""", blobId, extent.Offset);
-            if (extent.Offset < start)
-                db.AddExtent(blobId, extent with { Length = start - extent.Offset });
-            if (extent.End > end)
-                db.AddExtent(blobId, new Extent(end, extent.End - end, extent.ChunkId, extent.ChunkOffset + end - extent.Offset, null));
+            foreach (var rest in extent.Outside(start, end))
+                db.AddExtent(blobId, rest);
         }
 
         if (chunkId is not null)
@@ -188,6 +297,12 @@ internal static class BlobRepository
             WHERE container_id = ?1 AND blob_name = ?2 AND block_id = ?3
             """, containerId, name, id, sequence, block.Length, block.ChunkId, now.Ticks);
         db.ReleaseChunks([old]);
+    }
+
+    public static void DeleteBlock(this WriteDb db, long containerId, string blobName, StagedBlock block)
+    {
+        db.Execute("DELETE FROM blocks WHERE container_id = ?1 AND blob_name = ?2 AND block_id = ?3", containerId, db.Key(blobName), db.Key(block.Id));
+        db.ReleaseChunks([block.ChunkId]);
     }
 
     public static void DeleteBlocks(this WriteDb db, long containerId, string blobName) => db.DeleteBlocksByKey(containerId, db.Key(blobName));

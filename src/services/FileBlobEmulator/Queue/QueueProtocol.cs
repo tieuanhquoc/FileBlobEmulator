@@ -10,7 +10,7 @@ using static FileBlobEmulator.Http.ProtocolParts;
 namespace FileBlobEmulator.Queue;
 
 /// <summary>Queue service. Messages live in the database, because they are small and change with every dequeue.</summary>
-public sealed class QueueProtocol(StorageEngine storage, ServiceProperties properties) : IStorageProtocol
+public sealed class QueueProtocol(StorageEngine storage, ServiceProperties properties, RequestAuthenticator authenticator) : IStorageProtocol
 {
     private const int MaxMessageBytes = 64 * 1024;
     private const int MaxMessagesPerCall = 32;
@@ -48,7 +48,7 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
         var (method, comp) = (request.Method, request.Query("comp"));
         if (request.Resource is null)
         {
-            return properties.Resolve(request) ??
+            return properties.Resolve(request) ?? UserDelegation.Resolve(request, authenticator) ??
                    (method is "GET" && comp is "list" ? new OperationRoute(ListQueuesOperation, ListQueues) : throw Unsupported());
         }
 
@@ -93,7 +93,7 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
         var prefix = request.Query("prefix") ?? "";
         var marker = request.Query("marker") ?? "";
         var limit = MaxResults(request);
-        var withMetadata = Includes(request).Contains("metadata", StringComparer.OrdinalIgnoreCase);
+        var withMetadata = Includes(request, "metadata").Contains("metadata");
         var rows = await storage.Database.ReadAsync(db => db.QueuesAfter(prefix, marker, limit + 1));
         await XmlBody.WriteAsync(request.Http, 200, new XElement("EnumerationResults",
             new XAttribute("ServiceEndpoint", request.Endpoint + "/"),

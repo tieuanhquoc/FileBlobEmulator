@@ -1,0 +1,5 @@
+azure-data-tables==12.7.0
+azure-storage-blob==12.31.1
+azure-storage-file-datalake==12.26.1
+azure-storage-file-share==12.27.1
+azure-storage-queue==12.18.2

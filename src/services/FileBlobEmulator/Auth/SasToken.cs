@@ -32,20 +32,72 @@ internal static class SasToken
     {
         ServiceKind.Blob => BlobText(request),
         ServiceKind.Queue => Join([.. CommonFields(request, $"/queue/{request.Account}/{request.Resource}")]),
-        _ => Join([
+        ServiceKind.Table => Join([
             .. CommonFields(request, $"/table/{request.Account}/{request.Query("tn")?.ToLowerInvariant()}"),
             request.Query("spk"), request.Query("srk"), request.Query("epk"), request.Query("erk")
-        ])
+        ]),
+        ServiceKind.File => Join([.. CommonFields(request, FileResource(request)), .. ResponseHeaders(request)]),
+        _ => throw new InvalidOperationException($"No SAS layout for {request.Service}.")
     };
 
-    public static string UserDelegationText(StorageRequest request)
+    // sr=s covers the whole share, sr=f a single file.
+    private static string FileResource(StorageRequest request) =>
+        $"/file/{request.Account}/{request.Resource}{(string.Equals(request.Query("sr"), "s", StringComparison.Ordinal) ? "" : "/" + request.Item)}";
+
+    public static string ServiceLetter(ServiceKind service) => service switch
     {
-        var fields = new List<string?>
-        {
-            request.Query("sp"), request.Query("st"), request.Query("se"), BlobResource(request),
-            request.Query("skoid"), request.Query("sktid"), request.Query("skt"), request.Query("ske"),
-            request.Query("sks"), request.Query("skv")
-        };
+        ServiceKind.Blob => "b",
+        ServiceKind.Queue => "q",
+        ServiceKind.Table => "t",
+        ServiceKind.File => "f",
+        _ => throw new InvalidOperationException($"No SAS letter for {service}.")
+    };
+
+    /// <summary>
+    /// Limits of a token that this server can't enforce. Whoever made such a token relies on them, so it is refused.
+    /// </summary>
+    private static readonly Dictionary<string, string> UnsupportedLimits = new(StringComparer.Ordinal)
+    {
+        // The user has to show an Entra ID token as well, and this server can't tell who such a token really belongs to.
+        ["sduoid"] = "for one user", ["skdutid"] = "for one user",
+        ["ses"] = "with an encryption scope", ["srh"] = "that requires headers", ["srq"] = "that requires query parameters"
+    };
+
+    /// <summary>What the token is limited to, when this server does not support that, or null.</summary>
+    public static string? UnsupportedLimit(StorageRequest request) =>
+        UnsupportedLimits.FirstOrDefault(limit => request.Query(limit.Key) is not null).Value;
+
+    /// <summary>
+    /// The headers of a download that the URL asks for are part of the signature. The layout of an account SAS has none,
+    /// so there anybody could add them to a link.
+    /// </summary>
+    public static bool SignsResponseHeaders(StorageRequest request) => IsPresent(request) && !IsAccountSas(request);
+
+    /// <summary>What a user delegation key signs, or null when the service has no such tokens.</summary>
+    public static string? UserDelegationText(StorageRequest request) => request.Service switch
+    {
+        ServiceKind.Blob => BlobUserDelegationText(request),
+        ServiceKind.Queue => Join(DelegationFields(request, $"/queue/{request.Account}/{request.Resource}")),
+        ServiceKind.File => Join([.. DelegationFields(request, FileResource(request)), .. ResponseHeaders(request)]),
+        _ => null
+    };
+
+    private static string?[] DelegationKeyFields(StorageRequest request, string resource) =>
+    [
+        request.Query("sp"), request.Query("st"), request.Query("se"), resource,
+        request.Query("skoid"), request.Query("sktid"), request.Query("skt"), request.Query("ske"),
+        request.Query("sks"), request.Query("skv")
+    ];
+
+    private static string?[] DelegationFields(StorageRequest request, string resource) =>
+    [
+        .. DelegationKeyFields(request, resource), request.Query("skdutid"), request.Query("sduoid"),
+        request.Query("sip"), request.Query("spr"), request.Query("sv")
+    ];
+
+    private static string BlobUserDelegationText(StorageRequest request)
+    {
+        var fields = new List<string?>(DelegationKeyFields(request, BlobResource(request)));
         if (AtLeast(request, "2020-02-10"))
             fields.AddRange([request.Query("saoid"), request.Query("suoid"), request.Query("scid")]);
         if (AtLeast(request, "2025-07-05"))
@@ -75,7 +127,7 @@ internal static class SasToken
     private static string BlobText(StorageRequest request)
     {
         var fields = new List<string?>(CommonFields(request, BlobResource(request)));
-        if (AtLeast(request, "2018-11-09"))
+        if (SignsScope(request))
             fields.AddRange([request.Query("sr"), SignedSnapshot(request)]);
         if (AtLeast(request, "2020-12-06"))
             fields.Add(request.Query("ses"));
@@ -89,12 +141,39 @@ internal static class SasToken
         request.Query("sip"), request.Query("spr"), request.Query("sv")
     ];
 
-    private static string BlobResource(StorageRequest request) =>
-        $"/blob/{request.Account}/{request.Resource}{(string.Equals(request.Query("sr"), "c", StringComparison.Ordinal) ? "" : "/" + request.Item)}";
+    private static string BlobResource(StorageRequest request) => $"/blob/{request.Account}/{request.Resource}" + request.Query("sr") switch
+    {
+        "c" => "",
+        "d" => "/" + SignedDirectory(request),
+        _ => "/" + request.Item
+    };
 
-    // A blob SAS stays valid for the base blob only. The snapshot is part of the signature when sr=bs.
-    private static string? SignedSnapshot(StorageRequest request) =>
-        string.Equals(request.Query("sr"), "bs", StringComparison.Ordinal) ? request.Query("snapshot") : null;
+    /// <summary>
+    /// The directory a SAS was made for: as many segments of the requested path as the token says. A path outside of it
+    /// begins differently, so its signature does not match.
+    /// </summary>
+    private static string SignedDirectory(StorageRequest request)
+    {
+        var segments = (request.Item ?? request.Query("directory") ?? "").Split('/');
+        var depth = request.LongQuery("sdd");
+        return depth > 0 && depth <= segments.Length
+            ? string.Join('/', segments[..(int)depth])
+            : throw new StorageException(403, "AuthorizationPermissionMismatch", "The path is not inside the directory of the shared access signature.");
+    }
+
+    /// <summary>What the token is for, sr, became a part of the signature with this version.</summary>
+    public static bool SignsScope(StorageRequest request) => AtLeast(request, "2018-11-09");
+
+    /// <summary>The token opens this one blob and nothing below its name.</summary>
+    public static bool CoversOnlyBlob(StorageRequest request) => IsPresent(request) && request.Query("sr") is "b" or "bs" or "bv";
+
+    // A blob SAS stays valid for the base blob only. The snapshot is part of the signature when sr=bs, the version when sr=bv.
+    private static string? SignedSnapshot(StorageRequest request) => request.Query("sr") switch
+    {
+        "bs" => request.Query("snapshot"),
+        "bv" => request.Query("versionid"),
+        _ => null
+    };
 
     private static string?[] ResponseHeaders(StorageRequest request) =>
         [request.Query("rscc"), request.Query("rscd"), request.Query("rsce"), request.Query("rscl"), request.Query("rsct")];

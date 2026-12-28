@@ -29,7 +29,7 @@ public sealed class RequestAuthenticator(StorageAccount account)
     /// <param name="loadAccess">Reads the access rules of a container, queue or table. Asked only when they matter.</param>
     /// <param name="outer">
     /// What the surrounding request was allowed to do, for a request inside another one: a copy source or a part of a batch.
-    /// It counts only when the inner request has no credentials of its own.
+    /// Also the access of a session of the UI. It counts only when the request has no credentials of its own.
     /// </param>
     public async Task<Grant> AuthorizeAsync(
         StorageRequest request, Operation operation, Func<string, Task<ResourceAccess?>> loadAccess, Grant? outer = null)
@@ -39,12 +39,16 @@ public sealed class RequestAuthenticator(StorageAccount account)
         if (operation.IsWrite && request.IsSecondary)
             throw new StorageException(403, "InsufficientAccountPermissions", "Write operations are not allowed on the secondary endpoint.");
 
+        if (SasToken.IsPresent(request) && SasToken.UnsupportedLimit(request) is { } limit)
+            throw StorageException.NotImplemented($"A shared access signature {limit}");
+
         var authorization = request.Header("Authorization");
         if (!string.IsNullOrEmpty(authorization))
             return FromHeader(request, operation, authorization);
         if (SasToken.IsPresent(request))
             return SasToken.IsAccountSas(request) ? FromAccountSas(request, operation) : await FromServiceSasAsync(request, operation, loadAccess);
-        if (outer is { CoversAccount: true })
+        // Access from outside obeys the same limits as when it is proven by the request itself.
+        if (outer is { CoversAccount: true } && (outer.Bearer is not null || !operation.BearerOnly))
             return outer;
         if (await AllowsAnonymousAsync(request, operation, loadAccess))
             return new Grant(Anonymous: true);
@@ -78,8 +82,7 @@ public sealed class RequestAuthenticator(StorageAccount account)
     {
         CheckSignature(request, SasToken.AccountText(request), account.Keys);
         CheckWindow(request, request.Query("st"), request.Query("se") ?? throw SignatureMismatch());
-        var serviceLetter = request.Service switch { ServiceKind.Blob => 'b', ServiceKind.Queue => 'q', _ => 't' };
-        if (request.Query("ss")?.Contains(serviceLetter, StringComparison.Ordinal) != true)
+        if (request.Query("ss")?.Contains(SasToken.ServiceLetter(request.Service), StringComparison.Ordinal) != true)
             throw new StorageException(403, "AuthorizationServiceMismatch", "This request is not authorized to perform this operation using this service.");
         if (operation.BearerOnly)
             throw PermissionMismatch();
@@ -96,6 +99,8 @@ public sealed class RequestAuthenticator(StorageAccount account)
             throw SignatureMismatch();
         if (request.Service == ServiceKind.Blob)
             CheckBlobScope(request, operation);
+        if (request.Service == ServiceKind.File)
+            CheckFileScope(request, operation);
         // The path of a batch names no table. Its parts are checked one by one.
         if (request.Service == ServiceKind.Table && !operation.AnyPermission &&
             !resource.Equals(request.Resource?.Split('(')[0], StringComparison.OrdinalIgnoreCase))
@@ -103,12 +108,13 @@ public sealed class RequestAuthenticator(StorageAccount account)
 
         if (SasToken.IsUserDelegation(request))
         {
-            if (request.Service != ServiceKind.Blob || !string.Equals(request.Query("sks"), "b", StringComparison.Ordinal) || request.Query("si") is not null)
+            if (SasToken.UserDelegationText(request) is not { } text || request.Query("si") is not null ||
+                !string.Equals(request.Query("sks"), SasToken.ServiceLetter(request.Service), StringComparison.Ordinal))
                 throw SignatureMismatch();
             CheckWindow(request, request.Query("skt"), request.Query("ske") ?? throw SignatureMismatch());
             var keys = account.Keys.Select(key => SasToken.DelegationKey(key, request.Query("skoid"), request.Query("sktid"),
                 request.Query("skt"), request.Query("ske"), request.Query("sks"), request.Query("skv"))).ToList();
-            CheckSignature(request, SasToken.UserDelegationText(request), keys);
+            CheckSignature(request, text, keys);
         }
         else
         {
@@ -135,21 +141,43 @@ public sealed class RequestAuthenticator(StorageAccount account)
     private static void CheckBlobScope(StorageRequest request, Operation operation)
     {
         var scope = request.Query("sr");
-        if (scope is not ("c" or "b" or "bs"))
+        if (scope is not ("c" or "b" or "bs" or "bv" or "d"))
+            throw SignatureMismatch();
+        // Older signatures do not cover the scope, so whoever has the token could choose another one.
+        if (scope is not ("c" or "b") && !SasToken.SignsScope(request))
             throw SignatureMismatch();
         if (scope is "c")
             return;
+        if (scope is "d")
+        {
+            // The signature covers the directory, which SasToken takes from the path that is meant here.
+            if (request.Item is null && !operation.ListsDirectory)
+                throw PermissionMismatch();
+            return;
+        }
+
         if (operation.ContainerSasOnly || request.Item is null)
             throw PermissionMismatch();
-        // The URL decides which version is read, so it has to agree with what was signed.
-        if (scope is "b" == request.HasQuery("snapshot"))
+        // The URL decides which snapshot or version is read, so it has to agree with what was signed.
+        var readsSnapshot = request.HasQuery("snapshot") && !(scope is "b" && operation.BlobSasCoversSnapshots);
+        if (scope is "bs" != readsSnapshot || scope is "bv" != request.HasQuery("versionid"))
+            throw PermissionMismatch();
+    }
+
+    private static void CheckFileScope(StorageRequest request, Operation operation)
+    {
+        var scope = request.Query("sr");
+        if (scope is not ("s" or "f"))
+            throw SignatureMismatch();
+        if (scope is "f" && (operation.ContainerSasOnly || request.Item is null))
             throw PermissionMismatch();
     }
 
     private static async Task<bool> AllowsAnonymousAsync(
         StorageRequest request, Operation operation, Func<string, Task<ResourceAccess?>> loadAccess)
     {
-        if (operation.Public == PublicAccess.None || request.Resource is null)
+        // Public access is only reading, never something that takes a permission of its own.
+        if (operation.Public == PublicAccess.None || operation.AlsoNeeds.Length > 0 || request.Resource is null)
             return false;
         return (await loadAccess(request.Resource))?.PublicAccess switch
         {
@@ -182,7 +210,7 @@ public sealed class RequestAuthenticator(StorageAccount account)
         var allowed = operation.NeedsAllPermissions
             ? accepted.All(letter => granted.Contains(letter, StringComparison.Ordinal))
             : Intersects(granted, accepted);
-        if (!allowed)
+        if (!allowed || !operation.AlsoNeeds.All(letter => granted.Contains(letter, StringComparison.Ordinal)))
             throw PermissionMismatch();
         return new Grant(CreateOnly: operation.CreatesBlob && !granted.Contains('w', StringComparison.Ordinal));
     }

@@ -14,7 +14,7 @@ public static class StoreCheck
     public static async Task IsConsistentAsync(EmulatorProcess server, int interruptedUploads = 0)
     {
         var database = server.Database;
-        var referenced = database.Column("SELECT chunk_id FROM extents UNION SELECT chunk_id FROM blocks");
+        var referenced = database.Column("SELECT chunk_id FROM extents UNION SELECT chunk_id FROM blocks UNION SELECT chunk_id FROM share_extents");
         var registered = database.Column("SELECT id FROM chunks");
         var waiting = database.Column("SELECT chunk_id FROM pending_deletes");
         var stored = await server.Content.IdsAsync();

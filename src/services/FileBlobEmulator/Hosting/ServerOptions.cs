@@ -12,13 +12,26 @@ namespace FileBlobEmulator.Hosting;
 public sealed class ConfigurationException(string message) : Exception(message);
 
 /// <summary>Settings from environment variables. README.md lists them.</summary>
+/// <param name="Account">Name and keys.</param>
+/// <param name="Storage">Where data is kept.</param>
+/// <param name="ListenAddress">For all ports.</param>
+/// <param name="Ports">Ports of the storage services.</param>
+/// <param name="UiPort">Port of the web page, null when it is turned off.</param>
+/// <param name="WebPort">Port of the static website, null when it is turned off.</param>
+/// <param name="Certificate">Turns on HTTPS for all ports.</param>
+/// <param name="BlobVersioning">Replaced and deleted blobs are kept as older versions.</param>
+/// <param name="ContainerRetentionDays">Days during which a deleted container can be restored, 0 to delete at once.</param>
 public sealed record ServerOptions(
-    StorageAccount Account, StorageOptions Storage, IPAddress ListenAddress, IReadOnlyDictionary<int, ServiceKind> Ports, X509Certificate2? Certificate)
+    StorageAccount Account, StorageOptions Storage, IPAddress ListenAddress, IReadOnlyDictionary<int, ServiceKind> Ports, int? UiPort,
+    int? WebPort, X509Certificate2? Certificate, bool BlobVersioning, int ContainerRetentionDays)
 {
     // Ports of the emulator connection string that Azure tools use by default.
     private const string DefaultBlobPort = "10000";
     private const string DefaultQueuePort = "10001";
     private const string DefaultTablePort = "10002";
+    private const string DefaultUiPort = "10003";
+    private const string DefaultFilePort = "10004";
+    private const string DefaultWebPort = "10005";
 
     public static ServerOptions FromEnvironment()
     {
@@ -31,13 +44,46 @@ public sealed record ServerOptions(
         AddPorts(ports, "BLOB_PORTS", DefaultBlobPort, ServiceKind.Blob);
         AddPorts(ports, "QUEUE_PORTS", DefaultQueuePort, ServiceKind.Queue);
         AddPorts(ports, "TABLE_PORTS", DefaultTablePort, ServiceKind.Table);
+        AddPorts(ports, "FILE_PORTS", DefaultFilePort, ServiceKind.File);
+        var uiPort = ReadOptionalPort("UI_PORT", DefaultUiPort, ports.Keys);
+        var webPort = ReadOptionalPort("WEB_PORT", DefaultWebPort, uiPort is { } used ? [.. ports.Keys, used] : ports.Keys);
 
         var address = Value("LISTEN_ADDRESS") ?? "127.0.0.1";
         return new ServerOptions(
             new StorageAccount(Value("BLOB_ACCOUNT_NAME") ?? throw Missing("BLOB_ACCOUNT_NAME"), keys),
             ReadStorage(),
             IPAddress.TryParse(address, out var parsed) ? parsed : throw new ConfigurationException($"LISTEN_ADDRESS '{address}' is not an IP address."),
-            ports, LoadCertificate());
+            ports, uiPort, webPort, LoadCertificate(), ReadVersioning(), ReadContainerRetention());
+    }
+
+    private static bool ReadVersioning()
+    {
+        const string name = "BLOB_VERSIONING";
+        var value = false;
+        return Value(name) is not { } text || bool.TryParse(text, out value)
+            ? value
+            : throw new ConfigurationException($"{name} '{text}' is neither true nor false.");
+    }
+
+    private static int ReadContainerRetention()
+    {
+        const string name = "CONTAINER_RETENTION_DAYS";
+        var days = 0;
+        return Value(name) is not { } text || (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out days) && days <= 365)
+            ? days
+            : throw new ConfigurationException($"{name} '{text}' is not a number of days from 0 to 365.");
+    }
+
+    /// <summary>A port that can be turned off, because the storage services work without it.</summary>
+    private static int? ReadOptionalPort(string name, string fallback, IReadOnlyCollection<int> taken)
+    {
+        var text = Value(name) ?? fallback;
+        if (text.Equals("off", StringComparison.OrdinalIgnoreCase))
+            return null;
+        var port = ParsePort(name, text);
+        return taken.Contains(port)
+            ? throw new ConfigurationException($"Port {port} of {name} is already used for something else. Set {name} to another port or to off.")
+            : port;
     }
 
     private static StorageOptions ReadStorage()
@@ -93,12 +139,16 @@ public sealed record ServerOptions(
     {
         foreach (var text in (Value(name) ?? fallback).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
-            if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port is 0 or > IPEndPoint.MaxPort)
-                throw new ConfigurationException($"{name} contains '{text}', which is not a port number.");
+            var port = ParsePort(name, text);
             if (!ports.TryAdd(port, kind))
                 throw new ConfigurationException($"Port {port} is configured twice.");
         }
     }
+
+    private static int ParsePort(string name, string text) =>
+        int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port is > 0 and <= IPEndPoint.MaxPort
+            ? port
+            : throw new ConfigurationException($"{name} contains '{text}', which is not a port number.");
 
     private static X509Certificate2? LoadCertificate()
     {

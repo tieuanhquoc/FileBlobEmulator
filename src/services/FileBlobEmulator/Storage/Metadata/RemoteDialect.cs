@@ -17,9 +17,6 @@ public abstract class RemoteDialect : SqlDialect
     public override KeyCodec Names { get; } = KeyCodec.Bytes(Schema.NameBytes);
     public override KeyCodec EntityKeys { get; } = KeyCodec.Bytes(Schema.EntityKeyBytes);
 
-    /// <summary>SQL for the words in braces in <see cref="Schema.RemoteStatements"/>.</summary>
-    protected abstract IReadOnlyDictionary<string, string> TypeNames { get; }
-
     /// <summary>Counts the tables in the schema that unqualified names refer to.</summary>
     protected abstract string CountTables { get; }
 
@@ -89,17 +86,22 @@ public abstract class RemoteDialect : SqlDialect
     {
         if (version == Schema.Version)
             return;
-        if (version != 0)
+        // Database servers are supported since version 2.
+        if (version is not (0 or 2))
             throw Unsupported(version);
         using var connection = Connect(forWriting: true);
         if (BeginWrite is { } begin)
             Run(connection, begin);
-        foreach (var statement in Schema.RemoteStatements)
-            CreateObject(connection, TypeNames.Aggregate(statement, (sql, type) => sql.Replace("{" + type.Key + "}", type.Value, StringComparison.Ordinal)));
-        // The version comes last. Without it, a start that was interrupted here begins again.
-        Run(connection, "DELETE FROM writer");
-        Run(connection, "INSERT INTO writer VALUES(1, 0, '', 0)");
-        Run(connection, "INSERT INTO meta VALUES('schema_version', '2')");
+        string[] statements = [.. version == 0 ? Schema.RemoteStatements : [], .. Schema.ToVersion3];
+        foreach (var statement in statements)
+            CreateObject(connection, WithTypes(statement));
+        if (version == 0)
+        {
+            Run(connection, "DELETE FROM writer");
+            Run(connection, "INSERT INTO writer VALUES(1, 0, '', 0)");
+        }
+
+        SaveVersion(connection);
         Run(connection, Commit);
     }
 

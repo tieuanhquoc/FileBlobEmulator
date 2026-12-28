@@ -59,7 +59,7 @@ public sealed partial class BlobProtocol
         if (request.Header("x-ms-previous-snapshot-url") is not null)
             throw StorageException.NotImplemented("The x-ms-previous-snapshot-url header");
         var range = ByteRange.FromRequest(request);
-        var previous = request.Query("prevsnapshot");
+        var previous = request.MomentQuery("prevsnapshot");
         var limit = MaxResults(request);
         var marker = request.LongQuery("marker") ?? 0;
         var (blob, ranges) = await storage.Database.ReadAsync(db =>

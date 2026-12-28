@@ -1,21 +1,30 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Xml.Linq;
 using FileBlobEmulator.Auth;
+using FileBlobEmulator.Blob;
 using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Http;
 
-/// <summary>Service properties of Blob, Queue and Table. Only CORS and the default version change behaviour.</summary>
+/// <summary>
+/// Service properties of every service. Only CORS, the default version, the time to restore deleted blobs and the static
+/// website change behaviour.
+/// </summary>
 public sealed class ServiceProperties(StorageEngine storage)
 {
+    private const string DeletedPolicy = "DeleteRetentionPolicy";
+
     private static readonly HashSet<string> KnownElements = new(StringComparer.Ordinal)
-        { "Logging", "HourMetrics", "MinuteMetrics", "Cors", "DefaultServiceVersion", "DeleteRetentionPolicy", "StaticWebsite" };
+        { "Logging", "HourMetrics", "MinuteMetrics", "Cors", "DefaultServiceVersion", DeletedPolicy, Website.Element };
 
     private static readonly Operation GetProperties = new("GetServiceProperties", "", "s", "r");
     private static readonly Operation SetProperties = new("SetServiceProperties", "", "s", "w", IsWrite: true);
     private static readonly Operation GetStatistics = new("GetServiceStats", "", "s", "r");
 
-    private readonly ConcurrentDictionary<ServiceKind, XElement> _cache = new();
+    // Changes carry a tick that was taken in their transaction, so the last one that was committed wins here too.
+    private readonly ConcurrentDictionary<ServiceKind, (XElement Xml, long Tick)> _cache = new();
 
     /// <summary>The routes that are the same in every service, or null when the request is none of them.</summary>
     public OperationRoute? Resolve(StorageRequest request)
@@ -39,12 +48,29 @@ public sealed class ServiceProperties(StorageEngine storage)
     public async ValueTask<XElement> GetAsync(ServiceKind service)
     {
         if (_cache.TryGetValue(service, out var cached))
-            return cached;
-        var xml = await storage.Database.ReadAsync(db =>
-            db.Scalar<string>("SELECT xml FROM service_properties WHERE service = ?1", service.ToString()));
+            return cached.Xml;
+        var xml = await storage.Database.ReadAsync(db => Load(db, service));
         // A change that was saved in the meantime wins over what was read before it.
-        return _cache.GetOrAdd(service, xml is null ? Defaults(service) : XElement.Parse(xml));
+        return _cache.GetOrAdd(service, (xml, 0)).Xml;
     }
+
+    private static XElement Load(Db db, ServiceKind service) =>
+        db.Scalar<string>("SELECT xml FROM service_properties WHERE service = ?1", service.ToString()) is { } xml
+            ? XElement.Parse(xml)
+            : Defaults(service);
+
+    /// <summary>Days during which a deleted blob can be restored, 0 when it is gone at once.</summary>
+    public async ValueTask<int> DeletedBlobDaysAsync() =>
+        (await GetAsync(ServiceKind.Blob)).Element(DeletedPolicy) is { } policy && IsTrue(policy, "Enabled") ? RetentionDays(policy) : 0;
+
+    /// <summary>The static website, or null when it is turned off.</summary>
+    public async ValueTask<Website?> WebsiteAsync() => Website.Load((await GetAsync(ServiceKind.Blob)).Element(Website.Element));
+
+    private static int RetentionDays(XElement policy) =>
+        int.TryParse(policy.Element("Days")?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var days) ? days : 0;
+
+    private static bool IsTrue(XElement parent, string name) =>
+        string.Equals(parent.Element(name)?.Value, "true", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Replaces the elements that are present in the request and keeps the others.</summary>
     private async Task SetAsync(ServiceKind service, XElement? update)
@@ -54,22 +80,35 @@ public sealed class ServiceProperties(StorageEngine storage)
         if (update.Elements().FirstOrDefault(element => !KnownElements.Contains(element.Name.LocalName)) is { } unknown)
             throw StorageException.InvalidXml($"Unknown element '{unknown.Name.LocalName}'.");
         Cors.Validate(update);
-        if (string.Equals(update.Element("DeleteRetentionPolicy")?.Element("Enabled")?.Value, "true", StringComparison.OrdinalIgnoreCase))
-            throw StorageException.NotImplemented("Soft delete");
-
-        var merged = new XElement(await GetAsync(service));
-        foreach (var element in update.Elements())
+        if (update.Element(DeletedPolicy) is { } policy)
         {
-            merged.Element(element.Name)?.Remove();
-            merged.Add(new XElement(element));
+            if (IsTrue(policy, "Enabled") && RetentionDays(policy) is < 1 or > 365)
+                throw StorageException.InvalidXml("Days of DeleteRetentionPolicy has to be a number from 1 to 365.");
+            if (IsTrue(policy, "AllowPermanentDelete"))
+                throw StorageException.NotImplemented("AllowPermanentDelete");
         }
 
-        await storage.Database.WriteAsync(db =>
+        if (update.Element(Website.Element) is { } website)
+            Website.Validate(website);
+        var turnsOnWebsite = service == ServiceKind.Blob && Website.Load(update.Element(Website.Element)) is not null;
+
+        var saved = await storage.Database.WriteAsync(db =>
         {
+            // Read here and not before, so that two changes at once do not undo each other.
+            var merged = Load(db, service);
+            foreach (var element in update.Elements())
+            {
+                merged.Element(element.Name)?.Remove();
+                merged.Add(new XElement(element));
+            }
+
             db.Execute("DELETE FROM service_properties WHERE service = ?1", service.ToString());
             db.Execute("INSERT INTO service_properties(service, xml) VALUES(?1, ?2)", service.ToString(), merged.ToString(SaveOptions.DisableFormatting));
+            if (turnsOnWebsite && db.FindContainer(Website.Container) is null)
+                db.InsertContainer(new ContainerRow(0, Website.Container, storage.NextETag(), DateTimeOffset.UtcNow, [], null, [], null));
+            return (Xml: merged, Tick: storage.NextTick());
         });
-        _cache[service] = merged;
+        _cache.AddOrUpdate(service, saved, (_, current) => current.Tick > saved.Tick ? current : saved);
     }
 
     /// <summary>There is one copy of the data, so the secondary is always as current as the primary.</summary>
@@ -83,6 +122,9 @@ public sealed class ServiceProperties(StorageEngine storage)
         static XElement Metrics(string name) =>
             new(name, new XElement("Version", "1.0"), new XElement("Enabled", "false"), Retention());
 
+        // File shares have no logging.
+        if (service == ServiceKind.File)
+            return new XElement("StorageServiceProperties", Metrics("HourMetrics"), Metrics("MinuteMetrics"), new XElement("Cors"));
         var root = new XElement("StorageServiceProperties",
             new XElement("Logging", new XElement("Version", "1.0"), new XElement("Delete", "false"),
                 new XElement("Read", "false"), new XElement("Write", "false"), Retention()),
