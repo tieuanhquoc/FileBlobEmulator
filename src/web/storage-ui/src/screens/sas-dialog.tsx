@@ -5,7 +5,7 @@ import { Input } from "@/components/base/input/input";
 import { Select } from "@/components/base/select/select";
 import { TextArea } from "@/components/base/textarea/textarea";
 import { useClipboard } from "@/hooks/use-clipboard";
-import { isAddress, serviceAddress } from "@/lib/service-address";
+import { isAddress, linkAt, serviceAddress } from "@/lib/service-address";
 import { useSession } from "@/lib/session-context";
 import { showDone } from "@/lib/toast";
 import { copyFailed } from "@/ui/copy-field";
@@ -50,7 +50,7 @@ export function SasDialog({ container, blob, onClose }: { container: string; blo
         // Azure wants the letters in this order, whatever was ticked first.
         const letters = permissions.map(({ letter }) => letter).filter((letter) => chosen.includes(letter));
         const path = await createSas({ container, blob, permissions: letters.join(""), hours });
-        setLink(address.trim().replace(/\/+$/, "") + path);
+        setLink(linkAt(address, session.account, path));
         return "keep open" as const;
     };
 

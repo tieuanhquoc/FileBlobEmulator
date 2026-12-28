@@ -25,8 +25,8 @@ public sealed class EmulatorProcess : IAsyncDisposable
     {
         Root = root;
         Https = https;
-        var ports = TestPorts.Take(6);
-        (BlobPort, QueuePort, TablePort, UiPort, FilePort, WebPort) = (ports[0], ports[1], ports[2], ports[3], ports[4], ports[5]);
+        var ports = TestPorts.Take(7);
+        (BlobPort, QueuePort, TablePort, UiPort, FilePort, WebPort, GatewayPort) = (ports[0], ports[1], ports[2], ports[3], ports[4], ports[5], ports[6]);
         UiSetting = UiPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
@@ -45,6 +45,9 @@ public sealed class EmulatorProcess : IAsyncDisposable
     public int UiPort { get; }
     public int FilePort { get; }
     public int WebPort { get; }
+
+    /// <summary>Only open when a test sets GATEWAY_URL and GATEWAY_PORT.</summary>
+    public int GatewayPort { get; }
 
     /// <summary>What the server is told about its web page. Can be exchanged while the server is stopped.</summary>
     public string UiSetting { get; set; }

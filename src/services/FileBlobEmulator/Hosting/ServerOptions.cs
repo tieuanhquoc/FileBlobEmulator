@@ -21,9 +21,11 @@ public sealed class ConfigurationException(string message) : Exception(message);
 /// <param name="Certificate">Turns on HTTPS for all ports.</param>
 /// <param name="BlobVersioning">Replaced and deleted blobs are kept as older versions.</param>
 /// <param name="ContainerRetentionDays">Days during which a deleted container can be restored, 0 to delete at once.</param>
+/// <param name="Gateway">One port for all of the above under a domain name, null when there is none.</param>
+/// <param name="AcceptsEntraTokens">Entra ID tokens open the account, although their signature is not checked.</param>
 public sealed record ServerOptions(
     StorageAccount Account, StorageOptions Storage, IPAddress ListenAddress, IReadOnlyDictionary<int, ServiceKind> Ports, int? UiPort,
-    int? WebPort, X509Certificate2? Certificate, bool BlobVersioning, int ContainerRetentionDays)
+    int? WebPort, Gateway? Gateway, X509Certificate2? Certificate, bool BlobVersioning, int ContainerRetentionDays, bool AcceptsEntraTokens)
 {
     // Ports of the emulator connection string that Azure tools use by default.
     private const string DefaultBlobPort = "10000";
@@ -32,6 +34,7 @@ public sealed record ServerOptions(
     private const string DefaultUiPort = "10003";
     private const string DefaultFilePort = "10004";
     private const string DefaultWebPort = "10005";
+    private const string DefaultGatewayPort = "10006";
 
     public static ServerOptions FromEnvironment()
     {
@@ -47,22 +50,64 @@ public sealed record ServerOptions(
         AddPorts(ports, "FILE_PORTS", DefaultFilePort, ServiceKind.File);
         var uiPort = ReadOptionalPort("UI_PORT", DefaultUiPort, ports.Keys);
         var webPort = ReadOptionalPort("WEB_PORT", DefaultWebPort, uiPort is { } used ? [.. ports.Keys, used] : ports.Keys);
+        var account = Value("BLOB_ACCOUNT_NAME") ?? throw Missing("BLOB_ACCOUNT_NAME");
+        var gateway = ReadGateway(account, [.. ports.Keys, .. new[] { uiPort, webPort }.OfType<int>()]);
 
         var address = Value("LISTEN_ADDRESS") ?? "127.0.0.1";
         return new ServerOptions(
-            new StorageAccount(Value("BLOB_ACCOUNT_NAME") ?? throw Missing("BLOB_ACCOUNT_NAME"), keys),
+            new StorageAccount(account, keys),
             ReadStorage(),
             IPAddress.TryParse(address, out var parsed) ? parsed : throw new ConfigurationException($"LISTEN_ADDRESS '{address}' is not an IP address."),
-            ports, uiPort, webPort, LoadCertificate(), ReadVersioning(), ReadContainerRetention());
+            ports, uiPort, webPort, gateway, LoadCertificate(), ReadSwitch("BLOB_VERSIONING", false), ReadContainerRetention(),
+            // Behind a domain name, a token that anyone can make up would open the whole account.
+            ReadSwitch("ENTRA_TOKENS", gateway is null));
     }
 
-    private static bool ReadVersioning()
+    /// <summary>What a request is addressed to, or null when it came to the gateway under a name that it does not know.</summary>
+    public Site? FindSite(HttpContext http)
     {
-        const string name = "BLOB_VERSIONING";
-        var value = false;
+        var port = http.Connection.LocalPort;
+        if (port == UiPort)
+            return new Site(SiteKind.Page);
+        if (port == WebPort)
+            return new Site(SiteKind.Website);
+        if (port != Gateway?.Port)
+            return new Site(SiteKind.Storage, Ports[port]);
+        return Gateway.Find(http.Request.Host.Host) switch
+        {
+            // What is turned off is not available here either.
+            { Kind: SiteKind.Page } when UiPort is null => null,
+            { Kind: SiteKind.Website } when WebPort is null => null,
+            var site => site
+        };
+    }
+
+    private static bool ReadSwitch(string name, bool fallback)
+    {
+        var value = fallback;
         return Value(name) is not { } text || bool.TryParse(text, out value)
             ? value
             : throw new ConfigurationException($"{name} '{text}' is neither true nor false.");
+    }
+
+    private static Gateway? ReadGateway(string account, IReadOnlyCollection<int> taken)
+    {
+        if (Value("GATEWAY_URL") is not { } text)
+        {
+            return Value("GATEWAY_PORT") is null
+                ? null
+                : throw new ConfigurationException("GATEWAY_PORT is set, but GATEWAY_URL is not. The gateway needs to know the name clients use.");
+        }
+
+        // The names of the services are put in front of it, which an IP address does not allow.
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https") ||
+            address.HostNameType != UriHostNameType.Dns || address.PathAndQuery != "/" || address.Fragment.Length > 0 || address.UserInfo.Length > 0)
+            throw new ConfigurationException($"GATEWAY_URL '{text}' is not a URL with a host name and nothing after it, like https://storage.example.com.");
+        const string name = "GATEWAY_PORT";
+        var port = ParsePort(name, Value(name) ?? DefaultGatewayPort);
+        return taken.Contains(port)
+            ? throw new ConfigurationException($"Port {port} of {name} is already used for something else. Set {name} to another port.")
+            : new Gateway(port, address, account);
     }
 
     private static int ReadContainerRetention()

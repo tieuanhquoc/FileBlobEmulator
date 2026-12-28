@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Input } from "@/components/base/input/input";
-import { defaultAddress, isAddress, type Service, serviceAddress, setServiceAddress } from "@/lib/service-address";
+import { defaultAddress, endpointAt, isAddress, type Service, serviceAddress, setServiceAddress } from "@/lib/service-address";
 import { useSession } from "@/lib/session-context";
 import { CopyField } from "@/ui/copy-field";
 import { Body, Card, TopBar } from "@/ui/top-bar";
@@ -14,7 +14,7 @@ const services: { id: Service; label: string }[] = [
 export function Connection() {
     const session = useSession();
     const [addresses, setAddresses] = useState(() => Object.fromEntries(services.map(({ id }) => [id, serviceAddress(session, id)])) as Record<Service, string>);
-    const endpoint = (id: Service) => `${addresses[id].trim().replace(/\/+$/, "")}/${session.account}`;
+    const endpoint = (id: Service) => endpointAt(addresses[id], session.account);
     const connectionString = [
         `DefaultEndpointsProtocol=${location.protocol.replace(":", "")}`,
         `AccountName=${session.account}`,

@@ -6,6 +6,7 @@ import { decodeMessage } from "@/lib/decode-message";
 import { formatAge, formatSize } from "@/lib/format";
 import { canBeText, crumbsOf, isMetadata, lastPart, nameRules, parsePairs } from "@/lib/names";
 import { runAll } from "@/lib/run-all";
+import { endpointAt, linkAt } from "@/lib/service-address";
 
 describe("entities", () => {
     const json = String.raw`{"odata.etag":"W/\"1\"","PartitionKey":"p","RowKey":"1","Timestamp":"2026-12-25T00:00:00Z","Whole":3,"Low":-5,"Point":3.0,"Small":1.5e-7,"Text":"3.0 and \"4\" \\","Yes":true,"Gone":null,"Big@odata.type":"Edm.Int64","Big":"9007199254740993","Odd@odata.type":"Edm.Double","Odd":"NaN"}`;
@@ -77,6 +78,17 @@ describe("names", () => {
 test("a key and a connection string are both understood", () => {
     expect(parseCredentials(" ab+/cd== ")).toEqual({ key: "ab+/cd==" });
     expect(parseCredentials("DefaultEndpointsProtocol=http;AccountName=me;AccountKey=ab+/cd==;BlobEndpoint=http://x/me;")).toEqual({ key: "ab+/cd==", account: "me" });
+});
+
+test("the account is in the address once, in the path or in the host name", () => {
+    expect(endpointAt("http://localhost:10000/", "me")).toBe("http://localhost:10000/me");
+    expect(endpointAt("https://me.blob.example.com", "me")).toBe("https://me.blob.example.com");
+    expect(endpointAt("https://me.blob.example.com:8443/", "Me")).toBe("https://me.blob.example.com:8443");
+    expect(endpointAt("https://media.example.com", "me")).toBe("https://media.example.com/me");
+    // While it is being typed.
+    expect(endpointAt("http", "me")).toBe("http/me");
+    expect(linkAt("http://localhost:10000", "me", "/me/c/a%20b?sig=1")).toBe("http://localhost:10000/me/c/a%20b?sig=1");
+    expect(linkAt("https://me.blob.example.com", "me", "/me/c/a%20b?sig=1")).toBe("https://me.blob.example.com/c/a%20b?sig=1");
 });
 
 test("only Base64 of readable text is decoded", () => {
