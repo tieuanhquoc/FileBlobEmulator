@@ -39,6 +39,7 @@ The server is `src/services/FileBlobEmulator`. Every request takes the same way:
 | Web page (React) | `src/web/storage-ui/src/`: `api/` requests, `lib/` logic, `ui/` shared parts, `screens/` |
 | Tests of the web page | `src/web/storage-ui/tests/`, in a browser `src/web/storage-ui/e2e/` |
 | Migration from Azure, Azurite and S3, in the image as the command `migrate` | `src/tools/StorageMigrator/` |
+| Migration in the web page: the server runs that tool as a child process | `src/services/FileBlobEmulator/Ui/MigrationRunner.cs`, `src/services/FileBlobEmulator/Ui/MigrationRun.cs`, other side `src/tools/StorageMigrator/HostedMigration.cs` |
 | Tests against the real server process | `tests/FileBlobEmulator.Tests/` |
 | Azure SDKs of four languages and the Azure CLI against a running server | `tests/clients/` |
 | Local run profile (ports, dev account) | `src/services/FileBlobEmulator/Properties/launchSettings.json` |
@@ -115,6 +116,10 @@ CI runs CodeQL, a build where every warning is an error, the tests of the web pa
 - The web page does not use the Azure SDK for tables, because it reads a Double such as 3.0 as Int32 and would save it as one. Use `api/entity.ts`.
 - Read the query of the web page's address with `lib/use-address.ts`. The hook of wouter decodes it twice and mixes up blobs such as `a%20b` and `a b`.
 - The ports speak only HTTP/1.1. With HTTP/2 a browser sends header names in lower case, which would change the names of metadata.
+- The server and `StorageMigrator --hosted` talk in lines of JSON. Keys go only through the input, never through arguments or variables, and the tool gets none of the server's own variables. The end of its input means to stop.
+- Others use the target while `StorageMigrator` writes to it. Every write and deletion there needs the ETag that it was decided on, and settings go through `Settings.CopyAsync`. What takes several steps carries `Journal.Mark` until it is complete. The mark does not prove that nobody has added anything, and a snapshot does not change the ETag, so compare the content and the snapshots before deleting.
+- The build of the server puts the tool into `migrator/` in its output, with its own libraries. Never reference the tool from the server, that would mix the two.
+- The Azure SDK for .NET loses the account in the path of an address with a host name and a port other than 10000 to 10004. `SourceAddress.CheckPath` refuses those.
 - With the path prefix of the UI port, Azure SDK clients read account, container and blob names from their URL wrongly. Never use `client.name` there.
 - The pictures in `docs/images/` show the web page. Docker Hub loads them from the `master` branch.
 - `README.md` and `DOCKER_HUB_README.md` repeat the same settings and tables. Update both.

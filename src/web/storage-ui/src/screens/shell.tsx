@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, HardDrive, Key01, LogOut01, Menu02, Moon01, Plus, SearchLg, Sun } from "@untitledui/icons";
+import { ChevronDown, HardDrive, Key01, LogOut01, Menu02, Moon01, Plus, SearchLg, Sun, SwitchHorizontal01 } from "@untitledui/icons";
 import { Button as AriaButton, Dialog, Modal, ModalOverlay } from "react-aria-components";
 import { useLocation } from "wouter";
 import { signOut } from "@/api/session";
@@ -14,6 +14,7 @@ import { useSession } from "@/lib/session-context";
 import { setTheme, useTheme } from "@/lib/theme";
 import { showProblem } from "@/lib/toast";
 import { useList } from "@/lib/use-list";
+import { isActive, useWatchedMigration } from "@/lib/use-migration";
 import { CrashGuard } from "@/ui/crash-guard";
 import { CommandMenu } from "./command-menu";
 import { CreateResourceDialog } from "./create-resource-dialog";
@@ -94,7 +95,8 @@ function AccountMenu() {
 }
 
 export function Shell({ children }: { children: ReactNode }) {
-    const { content, metadata } = useSession();
+    const { content, metadata, migration: canMigrate } = useSession();
+    const isMigrating = isActive(useWatchedMigration());
     const [path] = useLocation();
     const [creating, setCreating] = useState<ResourceKind>();
     const [isSearching, setIsSearching] = useState(false);
@@ -132,6 +134,17 @@ export function Shell({ children }: { children: ReactNode }) {
                 ))}
             </div>
             <footer className="-mx-3 flex flex-col gap-2 border-t border-secondary px-3 py-3">
+                {canMigrate && (
+                    <NavItemBase
+                        type="link"
+                        href="/migrate"
+                        icon={SwitchHorizontal01}
+                        current={path === "/migrate"}
+                        badge={isMigrating && <span role="img" aria-label="Running" className="size-2 animate-pulse rounded-full bg-fg-brand-primary" />}
+                    >
+                        Migrate
+                    </NavItemBase>
+                )}
                 <NavItemBase type="link" href="/connection" icon={Key01} current={path === "/connection"}>
                     Connection
                 </NavItemBase>

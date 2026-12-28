@@ -27,6 +27,23 @@
       </Content>
     </ItemGroup>
 
+    <!-- The migration tool, which the web page starts as a program of its own. Its libraries stay apart from those of the server. -->
+    <ItemGroup>
+      <!-- Only for restoring. The target below builds it. -->
+      <ProjectReference Include="..\..\tools\StorageMigrator\StorageMigrator.csproj" ReferenceOutputAssembly="false" Private="false" BuildReference="false" />
+    </ItemGroup>
+
+    <Target Name="AddMigrator" AfterTargets="AssignTargetPaths">
+      <!-- "dotnet build -o" is meant for the server. The tool would put its libraries between those of the server. -->
+      <MSBuild Projects="..\..\tools\StorageMigrator\StorageMigrator.csproj" Targets="GetProgramFiles" RemoveProperties="OutputPath;OutDir;PublishDir;_CommandLineDefinedOutputPath">
+        <Output TaskParameter="TargetOutputs" ItemName="_MigratorOutput" />
+      </MSBuild>
+      <ItemGroup>
+        <!-- Not as None or Content, which are searched for scripts of the web. -->
+        <ContentWithTargetPath Include="@(_MigratorOutput)" TargetPath="migrator\%(_MigratorOutput.ProgramPath)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      </ItemGroup>
+    </Target>
+
     <!-- The web page, when it was built with "pnpm build". Without it the server still builds, so C# work needs no Node. -->
     <ItemGroup>
       <None Include="..\..\web\storage-ui\dist\**" LinkBase="ui" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

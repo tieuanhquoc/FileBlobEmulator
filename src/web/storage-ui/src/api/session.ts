@@ -13,6 +13,8 @@ export interface Session {
     addresses: { blob: string; queue: string; table: string; file: string } | null;
     /** The gateway has a single host name. Its addresses are complete, the account does not come after them. */
     goesByPath: boolean;
+    /** Whether this page can copy another storage service to this one. */
+    migration: boolean;
 }
 
 type Answer = ({ signedIn: true } & Session) | { signedIn: false };

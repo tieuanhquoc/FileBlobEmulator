@@ -58,7 +58,7 @@ File shares, another account and the SDK for Go need the addresses of the table 
 
 ![Blobs of a container with the preview of a JSON file](https://raw.githubusercontent.com/tieuanhquoc/FileBlobEmulator/master/docs/images/web-page-blobs.png)
 
-Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, folders, blobs, queues and tables: upload and download, renaming and moving, also to another container, metadata, tags, snapshots, SAS links, messages and entities with their types.
+Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, folders, blobs, queues and tables: upload and download, renaming and moving, also to another container, metadata, tags, snapshots, SAS links, messages and entities with their types. It can also [copy another storage service](#migrate-from-azure-azurite-or-s3) to this one.
 
 - The key is checked by the server and is not kept in the browser. Signing in ends when the server restarts, or after 12 hours without use.
 - The page has the rights of the account key. Publish the port only where you would also give out the key, and use HTTPS when others can listen.
@@ -78,6 +78,7 @@ Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gat
 | `TABLE_PORTS` | Ports of the table service | `10002` |
 | `FILE_PORTS` | Ports of the file share service | `10004` |
 | `UI_PORT` | Port of the web page, `off` turns it off | `10003` |
+| `UI_MIGRATION` | Lets the web page [copy another storage service](#migrate-from-azure-azurite-or-s3) to this one, `off` turns it off | `on` |
 | `WEB_PORT` | Port of the [static website](https://github.com/tieuanhquoc/FileBlobEmulator#static-website), `off` turns it off | `10005` |
 | `GATEWAY_URL` | Address under which one port serves everything, see [One Domain](https://github.com/tieuanhquoc/FileBlobEmulator#one-domain-for-everything) | none, the gateway is off |
 | `GATEWAY_PORT` | Port of the gateway, needs `GATEWAY_URL` | `10006` |
@@ -149,7 +150,7 @@ Tried on 2026-12-25 against the Docker image with content on disk and SQLite, us
 
 Mount a volume at `/app/blob-data`. Without one, the data is gone when the container is removed. Use one container per volume.
 
-With `CONTENT_STORE=s3` and a database server the container keeps nothing itself and needs no volume. The bucket shows the same containers and folders as the store, for example `emulator/invoices/2026/january.pdf~<id>`. Files that were uploaded in parts are several objects in a folder `~parts`. A folder that is created in the web page appears in the bucket at once.
+With `CONTENT_STORE=s3` and a database server the container keeps nothing itself and needs no volume. Only a [migration in the web page](#migrate-from-azure-azurite-or-s3) of several runs needs one, because it remembers there what was copied. The bucket shows the same containers and folders as the store, for example `emulator/invoices/2026/january.pdf~<id>`. Files that were uploaded in parts are several objects in a folder `~parts`. A folder that is created in the web page appears in the bucket at once.
 
 To keep a container in a bucket of its own, type the name of an existing bucket when you create the container in the web page, or later in its *Details*. Only new files go there.
 
@@ -190,7 +191,12 @@ The restored store can be of another kind, for example S3 and PostgreSQL instead
 
 ## Migrate from Azure, Azurite or S3
 
-The image has a tool that copies a storage account or S3 buckets to a running FileBlobEmulator. The source is only read.
+*Migrate* in the web page copies a storage account or S3 buckets to this server. The source is only read. *Check first* counts everything and names what cannot be copied, then you choose which container and folder each one goes to. The copy goes on when the page is closed. Run it again before your applications switch, to copy what has changed. For that, `/app/blob-data` has to be kept in between, also with S3 and a database server.
+
+- **The server connects to the address that is typed there.** So whoever has the account key can make it reach other machines of its network. Set `UI_MIGRATION=off` when you do not need it, above all when the page can be reached from the internet.
+- In a container, `localhost` is the container itself. Use the IP address of the computer.
+
+The same tool works without the page:
 
 ```bash
 export MIGRATION_SOURCE="<connection string, URL with a SAS, or s3://bucket>"

@@ -39,6 +39,7 @@ public sealed class EmulatorProcess : IAsyncDisposable
     /// <inheritdoc cref="Database"/>
     public TestContent Content { get; set; } = null!;
     public bool Https { get; }
+    public int ProcessId => _process!.Id;
     public int BlobPort { get; }
     public int QueuePort { get; }
     public int TablePort { get; }

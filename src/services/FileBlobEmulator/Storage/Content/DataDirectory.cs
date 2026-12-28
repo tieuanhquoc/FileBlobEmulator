@@ -12,9 +12,12 @@ public sealed class DataDirectory : IDisposable
     private const string LockFileName = ".lock";
     private const string StoreIdFileName = "store.id";
 
-    // Created by operating systems and volume drivers, never by this server.
+    // What the migration tool remembers. It says nothing about the store, and can be there before one that is moved here.
+    private const string MigrationsFolder = "migrations";
+
+    // The others are created by operating systems and volume drivers, never by this server.
     private static readonly HashSet<string> IgnoredEntries = new(StringComparer.Ordinal)
-        { LockFileName, ".DS_Store", "lost+found" };
+        { LockFileName, MigrationsFolder, ".DS_Store", "lost+found" };
 
     private readonly FileStream? _lock;
 

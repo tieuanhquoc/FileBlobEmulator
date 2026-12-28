@@ -82,11 +82,14 @@ static WebApplication Build(string[] args, ServerOptions options, StorageEngine 
         .AddSingleton<IStorageProtocol, TableProtocol>()
         .AddSingleton<IStorageProtocol, ShareProtocol>()
         .AddSingleton<UiSessions>()
+        .AddSingleton<MigrationRunner>()
         .AddSingleton<UiEndpoint>()
         .AddSingleton<WebsiteEndpoint>()
         .AddHostedService<ExpiredDataCleanup>();
 
     var app = builder.Build();
+    // The ports close after this, and the tool uses them.
+    app.Lifetime.ApplicationStopping.Register(app.Services.GetRequiredService<MigrationRunner>().StopWithServer);
     app.UseSerilogRequestLogging();
     if (options.Gateway is { } gateway)
     {

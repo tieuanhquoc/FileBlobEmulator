@@ -19,6 +19,8 @@ export class StorageServer {
     url = "";
     /** Where others reach the blobs, without the account. */
     blobAddress = "";
+    /** For programs. An SDK loses the account when the address has a name instead of an IP address. */
+    connectionString = "";
     /** The page is used through a gateway that has only one host name. */
     byPath = false;
     private process?: ChildProcess;
@@ -36,6 +38,8 @@ export class StorageServer {
         this.byPath = { ...process.env, ...settings }["GATEWAY_ROUTING"] === "path";
         this.url = this.byPath ? `http://localhost:${gateway}/_ui` : `http://localhost:${ui}`;
         this.blobAddress = `http://localhost:${this.byPath ? gateway : blob}`;
+        const endpoints = Object.entries({ Blob: blob, Queue: queue, Table: table, File: file }).map(([service, port]) => `${service}Endpoint=http://127.0.0.1:${port}/${account}`);
+        this.connectionString = [`DefaultEndpointsProtocol=http`, `AccountName=${account}`, `AccountKey=${this.key}`, ...endpoints].join(";");
         this.environment = {
             ...process.env,
             BLOB_ACCOUNT_NAME: account,

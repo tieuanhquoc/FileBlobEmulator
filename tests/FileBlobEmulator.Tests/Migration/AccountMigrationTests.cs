@@ -142,6 +142,17 @@ public sealed class AccountMigrationTests : IAsyncLifetime
             if (index % 2 == 0)
             {
                 await from.GetBlobClient($"{index}").UploadAsync(new BinaryData(content));
+                if (index % 4 == 0)
+                    continue;
+                await from.GetBlobClient($"{index}").CreateSnapshotAsync();
+                await from.GetBlobClient($"{index}").UploadAsync(new BinaryData(content.AsMemory(1)), overwrite: true);
+                continue;
+            }
+
+            if (index % 4 == 1)
+            {
+                await from.GetPageBlobClient($"{index}").CreateAsync(8 * 1024 * 1024);
+                await from.GetPageBlobClient($"{index}").UploadPagesAsync(new MemoryStream(content, 0, 4 * 1024 * 1024), 0);
                 continue;
             }
 

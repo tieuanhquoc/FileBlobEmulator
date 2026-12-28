@@ -7,14 +7,16 @@ namespace StorageMigrator;
 
 /// <summary>
 /// Copies what the blob service does not show of an account with directories: the directories, and owner, group and
-/// access control list of every path. It runs after the blobs, which are the files.
+/// access control list of every path. For each container it runs after the blobs, which are the files.
 /// </summary>
-internal sealed class LakeMigrator(SourceAddress source, DataLakeServiceClient target, MigrationReport report, MigrationOptions options)
+internal sealed class LakeMigrator(DataLakeServiceClient source, DataLakeServiceClient target, MigrationReport report, Journal journal, MigrationOptions options)
 {
     private const string DirectoryMark = "hdi_isfolder";
 
+    private readonly Settings _settings = new(journal, options);
+
     /// <summary>Whether the source has directories. A SAS for one container may not be allowed to ask.</summary>
-    public static async Task<bool> IsNeededAsync(SourceAddress source, MigrationOptions options)
+    public static async Task<bool> IsNeededAsync(SourceAddress source, MigrationReport report, MigrationOptions options)
     {
         if (options.DataLake)
             return true;
@@ -25,81 +27,132 @@ internal sealed class LakeMigrator(SourceAddress source, DataLakeServiceClient t
         }
         catch (RequestFailedException ex)
         {
-            MigrationReport.Note($"The source does not tell whether it has Data Lake directories ({ex.Status} {ex.ErrorCode}). If it has, add --data-lake");
+            report.Note($"The source does not tell whether it has Data Lake directories ({ex.Status} {ex.ErrorCode}). If it has, {options.Advice.CopyPermissions}");
             return false;
         }
     }
 
-    public async Task RunAsync()
-    {
-        if (source.Container is { } single)
-        {
-            await CopyAsync(single.Name);
-            return;
-        }
+    /// <summary>To be called for each file that the blob service has just written.</summary>
+    public Task OwnFileAsync(string name, Destination destination, string path) =>
+        OwnAccessAsync(name, destination, path, target.GetFileSystemClient(destination.Name).GetFileClient(destination.Folder + path));
 
-        await foreach (var container in source.Blobs!.GetBlobContainersAsync())
-            await CopyAsync(container.Name);
-    }
+    /// <summary>To be called for a container that was just created.</summary>
+    public Task OwnRootAsync(string name, Destination destination) =>
+        OwnAccessAsync(name, destination, "", target.GetFileSystemClient(destination.Name).GetDirectoryClient("/"));
 
-    private async Task CopyAsync(string name)
+    /// <param name="name">Name of the container in the source.</param>
+    /// <param name="destination">Where it goes.</param>
+    /// <param name="copies">Its blobs in the target. Null for a dry run.</param>
+    public async Task CopyAsync(string name, Destination destination, TargetContainer? copies)
     {
-        if (options.Includes(name))
-            await report.GuardAsync($"directories and access control lists of {name}", () => CopyFileSystemAsync(name));
-    }
-
-    private async Task CopyFileSystemAsync(string name)
-    {
-        var from = source.Lake!.GetFileSystemClient(name);
-        var to = target.GetFileSystemClient(options.TargetName(name));
+        var from = source.GetFileSystemClient(name);
+        var to = target.GetFileSystemClient(destination.Name);
         var paths = new List<PathItem>();
         await foreach (var path in from.GetPathsAsync(new DataLakeGetPathsOptions { Recursive = true }))
             paths.Add(path);
         report.Count("directories", paths.Count(path => path.IsDirectory == true));
-        if (options.DryRun)
+        if (copies is null)
             return;
 
-        // Parents come first, because a name is always longer than that of its parent.
-        foreach (var directory in paths.Where(path => path.IsDirectory == true).OrderBy(path => path.Name.Length))
-            await report.GuardAsync($"{name}/{directory.Name}", () => CopyDirectoryAsync(from.GetDirectoryClient(directory.Name), to.GetDirectoryClient(directory.Name)));
-        await report.GuardAsync($"access control list of {name}", () => CopyAccessAsync(from.GetDirectoryClient("/"), to.GetDirectoryClient("/")));
-        await Parallel.ForEachAsync(paths, new ParallelOptions { MaxDegreeOfParallelism = BlobMigrator.ParallelBlobs }, async (path, _) =>
+        // What belongs to the whole source belongs to its folder in the target, not to everything else there.
+        var root = to.GetDirectoryClient(destination.Folder.Length == 0 ? "/" : destination.Folder.TrimEnd('/'));
+        await report.GuardAsync($"access control list of {name}", async () =>
         {
-            DataLakePathClient Client(DataLakeFileSystemClient system) => path.IsDirectory == true ? system.GetDirectoryClient(path.Name) : system.GetFileClient(path.Name);
-            await report.GuardAsync($"access control list of {name}/{path.Name}", () => CopyAccessAsync(Client(from), Client(to)));
+            if (destination.Folder.Length > 0 && await CreateMissingAsync(root, new DataLakePathCreateOptions()))
+                await OwnAccessAsync(name, destination, "", root);
+            await CopyAccessAsync(name, destination, "", from.GetDirectoryClient("/"), root);
+        });
+
+        // Parents come first, because a name is always longer than that of its parent.
+        var directories = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var directory in paths.Where(path => path.IsDirectory == true).OrderBy(path => path.Name.Length))
+        {
+            if (await report.GuardAsync($"{name}/{directory.Name}",
+                    () => CopyDirectoryAsync(name, destination, directory.Name, from.GetDirectoryClient(directory.Name), to.GetDirectoryClient(destination.Folder + directory.Name))))
+                directories.Add(directory.Name);
+        }
+
+        // Whatever could not be copied was reported, and what has its name in the target belongs to somebody else.
+        var copied = paths.Where(path => path.IsDirectory == true ? directories.Contains(path.Name) : copies.Has(path.Name));
+        await Parallel.ForEachAsync(copied, report.AtOnce(BlobMigrator.ParallelBlobs), async (path, _) =>
+        {
+            DataLakePathClient Client(DataLakeFileSystemClient system, string folder) => path.IsDirectory == true
+                ? system.GetDirectoryClient(folder + path.Name)
+                : system.GetFileClient(folder + path.Name);
+            await report.GuardAsync($"access control list of {name}/{path.Name}", () => CopyAccessAsync(name, destination, path.Name, Client(from, ""), Client(to, destination.Folder)));
         });
     }
 
-    private static async Task CopyDirectoryAsync(DataLakeDirectoryClient from, DataLakeDirectoryClient to)
+    /// <summary>Null when it is missing, also for a directory that only shows because there are files in it.</summary>
+    private static async Task<PathProperties?> PropertiesAsync(DataLakePathClient path)
     {
-        var metadata = Clean((await from.GetPropertiesAsync()).Value.Metadata);
         try
         {
-            if (!TargetContainer.SameEntries(metadata, Clean((await to.GetPropertiesAsync()).Value.Metadata)))
-                await to.SetMetadataAsync(metadata);
+            return (await path.GetPropertiesAsync()).Value;
         }
         catch (RequestFailedException ex) when (ex.Status == 404)
         {
-            // Also for a directory that so far only shows because there are files in it. The SDK fails on an empty list.
-            await to.CreateAsync(new DataLakePathCreateOptions { Metadata = metadata.Count == 0 ? null : metadata });
+            return null;
+        }
+    }
+
+    /// <summary>Returns whether the directory is new.</summary>
+    private static async Task<bool> CreateMissingAsync(DataLakeDirectoryClient directory, DataLakePathCreateOptions options)
+    {
+        if (await PropertiesAsync(directory) is not null)
+            return false;
+        // One that shows because of its files counts as existing here, so it is created without the condition. That
+        // cannot replace a file, which the service refuses.
+        if (await directory.CreateIfNotExistsAsync(options) is null && await PropertiesAsync(directory) is null)
+            await directory.CreateAsync(options);
+        return true;
+    }
+
+    private async Task CopyDirectoryAsync(string name, Destination destination, string path, DataLakeDirectoryClient from, DataLakeDirectoryClient to)
+    {
+        // Without properties of its own, the directory shows in the target as well because of its files.
+        if (await PropertiesAsync(from) is not { } properties)
+            return;
+        var metadata = WithoutMark(properties.Metadata);
+        var key = $"metadata of directory {Place(name, destination, path)}";
+        // The SDK fails on an empty list.
+        if (await CreateMissingAsync(to, new DataLakePathCreateOptions { Metadata = metadata.Count == 0 ? null : metadata }))
+        {
+            await _settings.OwnAsync(key, StoredAsync);
+            await OwnAccessAsync(name, destination, path, to);
         }
 
-        static Dictionary<string, string> Clean(IDictionary<string, string> metadata) => metadata
+        await _settings.CopyAsync(key, Settings.Describe(metadata), StoredAsync, () => to.SetMetadataAsync(metadata));
+
+        async Task<string> StoredAsync() => await PropertiesAsync(to) is { IsDirectory: true } stored
+            ? Settings.Describe(WithoutMark(stored.Metadata))
+            : throw new InvalidDataException("the target has a file with the name of this directory");
+
+        static Dictionary<string, string> WithoutMark(IDictionary<string, string> metadata) => metadata
             .Where(pair => !pair.Key.Equals(DirectoryMark, StringComparison.OrdinalIgnoreCase)).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
     }
 
-    private async Task CopyAccessAsync(DataLakePathClient from, DataLakePathClient to)
+    private Task OwnAccessAsync(string name, Destination destination, string path, DataLakePathClient to) =>
+        _settings.OwnAsync($"access of {Place(name, destination, path)}", () => DescribeAccessAsync(to));
+
+    private async Task CopyAccessAsync(string name, Destination destination, string path, DataLakePathClient from, DataLakePathClient to)
     {
-        var wanted = (await from.GetAccessControlAsync()).Value;
-        if (IsSame(wanted, (await to.GetAccessControlAsync()).Value))
-            return;
-        await to.SetAccessControlListAsync([.. wanted.AccessControlList], wanted.Owner, wanted.Group);
-        if (!IsSame(wanted, (await to.GetAccessControlAsync()).Value))
-            throw new InvalidDataException("the target stored another access control list");
-        report.Count("access control lists");
+        var access = (await from.GetAccessControlAsync()).Value;
+        var wanted = Describe(access);
+        var isWritten = await _settings.CopyAsync($"access of {Place(name, destination, path)}", wanted, () => DescribeAccessAsync(to), async () =>
+        {
+            await to.SetAccessControlListAsync([.. access.AccessControlList], access.Owner, access.Group);
+            if (!wanted.Equals(await DescribeAccessAsync(to), StringComparison.Ordinal))
+                throw new InvalidDataException("the target stored another access control list");
+        });
+        if (isWritten)
+            report.Count("access control lists");
     }
 
-    private static bool IsSame(PathAccessControl left, PathAccessControl right) =>
-        string.Equals(left.Owner, right.Owner, StringComparison.Ordinal) && string.Equals(left.Group, right.Group, StringComparison.Ordinal) &&
-        left.AccessControlList.Select(entry => entry.ToString()).ToHashSet(StringComparer.Ordinal).SetEquals(right.AccessControlList.Select(entry => entry.ToString()));
+    private static string Place(string name, Destination destination, string path) => $"{destination.Name}/{destination.Folder}{path} < {name}/{path}";
+
+    private static async Task<string> DescribeAccessAsync(DataLakePathClient path) => Describe((await path.GetAccessControlAsync()).Value);
+
+    private static string Describe(PathAccessControl access) =>
+        $"{access.Owner}\n{access.Group}\n" + string.Join('\n', access.AccessControlList.Select(entry => entry.ToString()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
 }

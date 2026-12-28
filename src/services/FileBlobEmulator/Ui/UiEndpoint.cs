@@ -15,7 +15,7 @@ namespace FileBlobEmulator.Ui;
 /// The port of the web page. It serves the page, signs people in, and passes their requests on to the storage services.
 /// Data takes the same way as on the other ports, only the proof of access is a session instead of a signature.
 /// </summary>
-internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine storage, ServerOptions options, UiSessions sessions)
+internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine storage, ServerOptions options, UiSessions sessions, MigrationRunner migration)
 {
     private const string ApiPrefix = "/api/";
     private const string SignedVersion = "2025-11-05";
@@ -23,6 +23,9 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
     private const string ContainerPermissions = "racwdl";
     private const int MaxHours = 24 * 365;
     private const long MaxBodySize = 64 * 1024;
+
+    // With a line for everything that is copied.
+    private const long MaxMigrationSize = 8 * 1024 * 1024;
 
     // Everything the page needs comes from this server.
     private const string PagePolicy =
@@ -75,6 +78,11 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
             return;
         }
 
+        await HandleSignedInAsync(http, route);
+    }
+
+    private async Task HandleSignedInAsync(HttpContext http, string route)
+    {
         if (route is "sas" && HttpMethods.IsPost(http.Request.Method))
         {
             await CreateSasAsync(http);
@@ -84,6 +92,18 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
         if (route is "buckets" && storage.Places is { } places)
         {
             await HandleBucketsAsync(http, places);
+            return;
+        }
+
+        if (migration.IsAvailable && route is "migration")
+        {
+            await HandleMigrationAsync(http);
+            return;
+        }
+
+        if (migration.IsAvailable && route is "migration/problems" && HttpMethods.IsGet(http.Request.Method))
+        {
+            await SendProblemsAsync(http);
             return;
         }
 
@@ -194,7 +214,8 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
                 }
                 : null,
             // These addresses are complete, the account does not come after them.
-            goesByPath = http.Request.PathBase.HasValue
+            goesByPath = http.Request.PathBase.HasValue,
+            migration = migration.IsAvailable
         };
 
     private int? PortOf(ServiceKind kind) => options.Ports.Where(port => port.Value == kind).Select(port => (int?)port.Key).FirstOrDefault();
@@ -241,7 +262,7 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
                 if (await ReadAsync<BucketInput>(http) is not { } input)
                     return;
                 var bucket = string.IsNullOrEmpty(input.Bucket) ? null : input.Bucket;
-                if (bucket is not null && !IsBucketName(bucket))
+                if (bucket is not null && !ContentPlaces.IsBucketName(bucket))
                 {
                     await RefuseAsync(http, 400, "This is not a valid name for a bucket.");
                     return;
@@ -271,9 +292,48 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
         }
     }
 
-    /// <summary>The rules of AWS, and those of older buckets, which some compatible services still allow.</summary>
-    private static bool IsBucketName(string name) => name.Length is >= 3 and <= 63 && char.IsAsciiLetterOrDigit(name[0]) &&
-        char.IsAsciiLetterOrDigit(name[^1]) && name.All(letter => char.IsAsciiLetterOrDigit(letter) || letter is '.' or '-' or '_');
+    /// <summary>Copies another storage service to this one, tells how far that is, and stops it.</summary>
+    private async Task HandleMigrationAsync(HttpContext http)
+    {
+        switch (http.Request.Method)
+        {
+            case "GET":
+                break;
+            case "DELETE":
+                migration.Stop();
+                break;
+            case "POST":
+                if (await ReadAsync<MigrationInput>(http, MaxMigrationSize) is not { } input)
+                    return;
+                try
+                {
+                    if (await migration.StartAsync(input) is { } reason)
+                    {
+                        await RefuseAsync(http, 409, reason);
+                        return;
+                    }
+                }
+                catch (Exception ex) when (ex is StoreException or StorageUnavailableException)
+                {
+                    await RefuseAsync(http, 409, ex.Message);
+                    return;
+                }
+
+                break;
+            default:
+                await RefuseAsync(http, 405, "This method is not supported here.");
+                return;
+        }
+
+        await http.Response.WriteAsJsonAsync(migration.Current?.Describe() ?? new { state = "none" }, http.RequestAborted);
+    }
+
+    private async Task SendProblemsAsync(HttpContext http)
+    {
+        http.Response.ContentType = "text/plain; charset=utf-8";
+        http.Response.Headers.ContentDisposition = "attachment; filename=\"not-copied.txt\"";
+        await http.Response.WriteAsync(migration.Current?.ProblemList() ?? "", http.RequestAborted);
+    }
 
     /// <summary>
     /// The cookie alone does not prove that the page sent a request. For a browser, all ports of one host are the same site,
@@ -310,10 +370,10 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
     private static string CookiePath(HttpRequest request) => request.PathBase.HasValue ? request.PathBase.Value! : "/";
 
     /// <summary>Returns null after it has answered a body that cannot be read.</summary>
-    private static async Task<T?> ReadAsync<T>(HttpContext http) where T : class
+    private static async Task<T?> ReadAsync<T>(HttpContext http, long maxSize = MaxBodySize) where T : class
     {
         if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
-            limit.MaxRequestBodySize = MaxBodySize;
+            limit.MaxRequestBodySize = maxSize;
         try
         {
             if (http.Request.HasJsonContentType() && await http.Request.ReadFromJsonAsync<T>(http.RequestAborted) is { } value)

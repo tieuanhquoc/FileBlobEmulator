@@ -1,18 +1,29 @@
-using System.Collections.Concurrent;
-
 namespace StorageMigrator;
+
+/// <summary>What a message suggests to do, in the words of whoever started the migration.</summary>
+internal sealed record Advice(string Replace, string CopyMessages, string CopyPermissions, string Rename)
+{
+    public static readonly Advice CommandLine = new(
+        "use --overwrite to replace it", "--queue-messages copies them", "add --data-lake", "Choose one with --include <name> --container <name>");
+
+    public static readonly Advice WebPage = new(
+        "turn on \"Replace what is different here\" to replace it", "\"Copy messages in queues\" copies them", "turn on \"Copy Data Lake permissions\"",
+        "Choose another one");
+}
+
+/// <summary>Address and key of an S3 service, when they do not come from the variables and profiles of AWS.</summary>
+internal sealed record S3Login(string? Endpoint, string? Region, string AccessKey, string SecretKey);
 
 /// <param name="Source">Connection string, URL with a SAS, or s3://.</param>
 /// <param name="Target">Connection string of the server that receives everything.</param>
-/// <param name="Include">Names of the containers, buckets, queues, tables and shares to copy. Empty for all.</param>
-/// <param name="Container">Name in the target, for a single container or bucket.</param>
-/// <param name="Journal">File that remembers what was copied.</param>
+/// <param name="Selection">What is copied, and where to.</param>
+/// <param name="Journal">File that remembers what was copied, or a folder with one for each pair of source and target.</param>
 /// <param name="Overwrite">Replaces data in the target that this tool did not write and that differs.</param>
 /// <param name="QueueMessages">Copies messages, which hides them in the source for a while.</param>
 /// <param name="DataLake">Copies directories and access control lists, also when the account does not say that it has them.</param>
 /// <param name="DryRun">Only reads, and tells what there is.</param>
 internal sealed record MigrationOptions(
-    string Source, string Target, IReadOnlySet<string> Include, string? Container, string Journal, bool Overwrite, bool QueueMessages, bool DataLake, bool DryRun)
+    string Source, string Target, Selection Selection, string Journal, bool Overwrite, bool QueueMessages, bool DataLake, bool DryRun)
 {
     public const string Usage = """
         Copies a storage account of Azure, Azurite or FileBlobEmulator, or buckets of S3, to a running FileBlobEmulator.
@@ -25,7 +36,8 @@ internal sealed record MigrationOptions(
           --target <connection>   or the environment variable MIGRATION_TARGET
           --dry-run               count what there is and name what cannot be copied, without writing anything
           --include <name>        copy only this container, bucket, queue, table or share, can be repeated
-          --container <name>      name in the target, when --include or the source names a single container or bucket
+          --container <name>      name in the target, when --include or the source names a single container or bucket,
+                                    <name>/<folder> puts the blobs into a folder
           --overwrite             replace data in the target that differs and was not written by this tool
           --queue-messages        copy messages too, they are hidden in the source for up to 10 minutes
           --data-lake             copy directories and access control lists, found out automatically where possible
@@ -36,20 +48,14 @@ internal sealed record MigrationOptions(
         Exit code: 0 everything was copied, 1 the migration could not run, 2 something was not copied.
         """;
 
-    private readonly ConcurrentDictionary<string, bool> _found = new(StringComparer.Ordinal);
+    public Advice Advice { get; init; } = Advice.CommandLine;
+    public S3Login? S3 { get; init; }
 
-    /// <summary>Names given with --include that no service has. A typo must not look like a finished copy.</summary>
-    public IEnumerable<string> NotFound => Include.Where(name => !_found.ContainsKey(name));
+    /// <summary>The names in the target are chosen after the dry run, so it does not judge them.</summary>
+    public bool ChoosesNamesLater { get; init; }
 
-    /// <summary>Asked for every container, bucket, queue, table and share that the source has.</summary>
-    public bool Includes(string name)
-    {
-        _found[name] = true;
-        return Include.Count == 0 || Include.Contains(name);
-    }
-
-    /// <summary>What a container or bucket is called in the target.</summary>
-    public string TargetName(string container) => Container ?? container;
+    /// <summary>Called for each container that was created, before the first blob goes there.</summary>
+    public Func<string, Task> OnContainerCreated { get; init; } = _ => Task.CompletedTask;
 
     /// <summary>Null when the arguments are incomplete.</summary>
     public static MigrationOptions? Parse(string[] args)
@@ -84,7 +90,7 @@ internal sealed record MigrationOptions(
         // Several containers would be mixed in one.
         if (container is not null && include.Count != 1 && SourceAddress.SingleContainer(source) is null)
             return null;
-        return new MigrationOptions(source, target, include, container, values["--journal"]!, switches.Contains("--overwrite"),
-            switches.Contains("--queue-messages"), switches.Contains("--data-lake"), switches.Contains("--dry-run"));
+        return new MigrationOptions(source, target, new Selection(include, container is null ? null : Destination.Parse(container)), values["--journal"]!,
+            switches.Contains("--overwrite"), switches.Contains("--queue-messages"), switches.Contains("--data-lake"), switches.Contains("--dry-run"));
     }
 }
