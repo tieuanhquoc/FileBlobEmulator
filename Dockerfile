@@ -7,17 +7,19 @@ RUN pnpm install --frozen-lockfile
 COPY src/web/storage-ui .
 RUN pnpm build
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine AS base
+# Not Alpine: its C library writes files with a system call that Docker refuses on older systems such as CentOS 7. Then
+# nothing can be stored there. try-image.sh checks this.
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble AS base
 WORKDIR /app
 EXPOSE 10000 10001 10002 10003 10004 10005 10006
 
-# Update Alpine packages to get latest security fixes for BusyBox
-# krb5-libs: the drivers of PostgreSQL and SQL Server look for it, and print an error without it.
-RUN apk update && apk upgrade --no-cache && \
-    apk add --no-cache icu-libs krb5-libs && \
-    rm -rf /var/cache/apk/*
+# The upgrade brings security fixes that are newer than the base image. wget is for the health check.
+# libgssapi-krb5-2: the drivers of PostgreSQL and SQL Server look for it, and print an error without it.
+RUN apt-get update && apt-get upgrade -y && \
+    apt-get install -y --no-install-recommends libgssapi-krb5-2 wget && \
+    rm -rf /var/lib/apt/lists/*
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY ["global.json", "Directory.Build.props", "BannedSymbols.txt", ".editorconfig", "./"]
