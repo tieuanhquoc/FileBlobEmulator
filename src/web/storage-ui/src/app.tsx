@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { I18nProvider, RouterProvider } from "react-aria-components";
 import { Toaster } from "sonner";
@@ -9,15 +9,18 @@ import { LoadingIndicator } from "@/components/application/loading-indicator/loa
 import { withBase } from "@/lib/base-path";
 import { containerKey } from "@/lib/blob-keys";
 import { countOf } from "@/lib/format";
+import type { MigrationDraft } from "@/lib/migration";
 import { checkSession, sessionKey } from "@/lib/query-client";
 import { resourceKinds } from "@/lib/resources";
 import { SessionContext } from "@/lib/session-context";
 import { showDone } from "@/lib/toast";
 import { UploadContext } from "@/lib/upload-context";
 import { UploadQueue } from "@/lib/upload-queue";
+import { MigrationDraftContext } from "@/lib/use-migration";
 import { ErrorMessage } from "@/ui/message";
 import { Connection } from "./screens/connection";
 import { ContainerScreen } from "./screens/container-screen";
+import { Migrate } from "./screens/migrate";
 import { QueueScreen } from "./screens/queue-screen";
 import { ResourceList } from "./screens/resource-list";
 import { Shell } from "./screens/shell";
@@ -55,28 +58,36 @@ function SignedIn({ session }: { session: Session }) {
     const { account } = session;
     const uploads = useMemo(() => createUploadQueue(client, account), [client, account]);
     useEffect(() => () => uploads.cancelAll(), [uploads]);
+    const migrationDraft = useState<MigrationDraft>();
 
     return (
         <SessionContext value={session}>
             <UploadContext value={uploads}>
-                <Shell>
-                    <Switch>
-                        {resourceKinds.map((kind) => (
-                            <Route key={kind} path={`/${kind}`}>
-                                <ResourceList key={kind} kind={kind} />
+                <MigrationDraftContext value={migrationDraft}>
+                    <Shell>
+                        <Switch>
+                            {resourceKinds.map((kind) => (
+                                <Route key={kind} path={`/${kind}`}>
+                                    <ResourceList key={kind} kind={kind} />
+                                </Route>
+                            ))}
+                            <Route path="/containers/:name">{({ name }) => <ContainerScreen key={name} name={name} />}</Route>
+                            <Route path="/queues/:name">{({ name }) => <QueueScreen key={name} name={name} />}</Route>
+                            <Route path="/tables/:name">{({ name }) => <TableScreen key={name} name={name} />}</Route>
+                            {session.migration && (
+                                <Route path="/migrate">
+                                    <Migrate />
+                                </Route>
+                            )}
+                            <Route path="/connection">
+                                <Connection />
                             </Route>
-                        ))}
-                        <Route path="/containers/:name">{({ name }) => <ContainerScreen key={name} name={name} />}</Route>
-                        <Route path="/queues/:name">{({ name }) => <QueueScreen key={name} name={name} />}</Route>
-                        <Route path="/tables/:name">{({ name }) => <TableScreen key={name} name={name} />}</Route>
-                        <Route path="/connection">
-                            <Connection />
-                        </Route>
-                        <Route>
-                            <Redirect to="/containers" replace />
-                        </Route>
-                    </Switch>
-                </Shell>
+                            <Route>
+                                <Redirect to="/containers" replace />
+                            </Route>
+                        </Switch>
+                    </Shell>
+                </MigrationDraftContext>
                 <UploadTray />
             </UploadContext>
         </SessionContext>

@@ -13,6 +13,7 @@ ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY ["global.json", "Directory.Build.props", "BannedSymbols.txt", ".editorconfig", "./"]
 COPY ["src/services/FileBlobEmulator/FileBlobEmulator.csproj", "src/services/FileBlobEmulator/"]
+COPY ["src/tools/StorageMigrator/StorageMigrator.csproj", "src/tools/StorageMigrator/"]
 RUN dotnet restore "src/services/FileBlobEmulator/FileBlobEmulator.csproj"
 COPY . .
 WORKDIR "/src/src/services/FileBlobEmulator"

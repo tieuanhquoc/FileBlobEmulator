@@ -16,4 +16,14 @@
         <PackageReference Include="Azure.Storage.Queues" Version="12.28.2" />
     </ItemGroup>
 
+    <!-- Everything that the program needs to run, for the server, which takes it along. -->
+    <Target Name="GetProgramFiles" DependsOnTargets="Build;ComputeResolvedFilesToPublishList" Returns="@(ProgramFile)">
+        <ItemGroup>
+            <ProgramFile Include="@(ResolvedFileToPublish->'%(FullPath)')" ProgramPath="%(ResolvedFileToPublish.RelativePath)" />
+            <ProgramFile Include="@(IntermediateAssembly->'%(FullPath)')" ProgramPath="$(TargetFileName)" />
+            <ProgramFile Include="$([System.IO.Path]::GetFullPath('$(ProjectDepsFilePath)'))" ProgramPath="$(ProjectDepsFileName)" />
+            <ProgramFile Include="$([System.IO.Path]::GetFullPath('$(ProjectRuntimeConfigFilePath)'))" ProgramPath="$(ProjectRuntimeConfigFileName)" />
+        </ItemGroup>
+    </Target>
+
 </Project>

@@ -1,4 +1,5 @@
 using Azure.Core;
+using Azure.Core.Pipeline;
 using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using Azure.Storage.Files.DataLake;
@@ -14,6 +15,9 @@ namespace StorageMigrator;
 internal sealed class SourceAddress
 {
     private const string S3Scheme = "s3://";
+
+    // Any name that is valid for all services. Nothing is sent there.
+    private const string Probe = "probe";
 
     // Azurite refuses API versions that are newer than itself. This one is known to every version that has data worth moving.
     private const BlobClientOptions.ServiceVersion BlobVersion = BlobClientOptions.ServiceVersion.V2021_12_02;
@@ -48,30 +52,47 @@ internal sealed class SourceAddress
         return Uri.TryCreate(address, UriKind.Absolute, out var url) && new BlobUriBuilder(url).BlobContainerName is { Length: > 0 } container ? container : null;
     }
 
-    public static SourceAddress Parse(string address)
+    /// <param name="address">Connection string or URL.</param>
+    /// <param name="http">Used by all clients. Null for the connections of the SDK.</param>
+    public static SourceAddress Parse(string address, HttpClient? http = null)
     {
         if (address.StartsWith("http", StringComparison.OrdinalIgnoreCase) && Uri.TryCreate(address, UriKind.Absolute, out var url))
-            return FromUrl(url);
+            return FromUrl(url, http);
         var settings = address.Split(';', StringSplitOptions.RemoveEmptyEntries).Select(part => part.Split('=', 2)).Where(part => part.Length == 2)
             .ToDictionary(part => part[0].Trim(), part => part[1].Trim(), StringComparer.OrdinalIgnoreCase);
         var isDevelopment = settings.ContainsKey("UseDevelopmentStorage");
         var named = Services.Where(service => settings.ContainsKey(service.Setting)).Select(service => service.Service).ToHashSet(StringComparer.Ordinal);
         // Without any address, the account is one in Azure, which has all of them.
         bool Has(string service) => isDevelopment ? service is not "file" : named.Count == 0 || named.Contains(service);
-        var blobs = Has("blob") ? new BlobServiceClient(address, BlobOptions()) : null;
-        var shares = Has("file") ? new ShareServiceClient(address, new ShareClientOptions()) : null;
+        var blobs = Has("blob") ? new BlobServiceClient(address, BlobOptions(http)) : null;
+        var shares = Has("file") ? new ShareServiceClient(address, Through(http, new ShareClientOptions())) : null;
+        var queues = Has("queue") ? new QueueServiceClient(address, QueueOptions(http)) : null;
+        CheckPath(blobs?.Uri, blobs?.GetBlobContainerClient(Probe).GetBlobClient(Probe).Uri);
+        CheckPath(shares?.Uri, shares?.GetShareClient(Probe).GetRootDirectoryClient().GetFileClient(Probe).Uri);
+        CheckPath(queues?.Uri, queues?.GetQueueClient(Probe).Uri, isQueue: true);
         return new SourceAddress
         {
             Blobs = blobs,
-            Lake = Has("blob") ? new DataLakeServiceClient(address, LakeOptions()) : null,
-            Queues = Has("queue") ? new QueueServiceClient(address, QueueOptions()) : null,
-            Tables = Has("table") ? new TableServiceClient(address) : null,
+            Lake = Has("blob") ? new DataLakeServiceClient(address, LakeOptions(http)) : null,
+            Queues = queues,
+            Tables = Has("table") ? new TableServiceClient(address, Through(http, new TableClientOptions())) : null,
             Shares = shares,
             Identity = Clean(blobs?.Uri ?? shares?.Uri) ?? string.Join(' ', named.Select(service => settings[service + "Endpoint"].Split('?')[0]))
         };
     }
 
-    private static SourceAddress FromUrl(Uri url)
+    /// <summary>
+    /// The SDK keeps an account in the path only when the host is an IP address or the port is one of those that Azurite
+    /// uses. Otherwise it puts the container in its place, and every answer would be that nothing exists.
+    /// </summary>
+    private static void CheckPath(Uri? service, Uri? item, bool isQueue = false)
+    {
+        var path = isQueue ? $"/{Probe}" : $"/{Probe}/{Probe}";
+        if (service is not null && !item!.AbsolutePath.Equals(service.AbsolutePath.TrimEnd('/') + path, StringComparison.Ordinal))
+            throw new FormatException($"The SDK of Azure loses the path of {Clean(service)}. It only works with an IP address instead of {service.Host}, or with a port from 10000 to 10004.");
+    }
+
+    private static SourceAddress FromUrl(Uri url, HttpClient? http)
     {
         var parts = new BlobUriBuilder(url);
         if (parts.BlobName.Length > 0)
@@ -82,19 +103,27 @@ internal sealed class SourceAddress
         var isContainer = parts.BlobContainerName.Length > 0;
         return new SourceAddress
         {
-            Blobs = isContainer ? null : new BlobServiceClient(url, BlobOptions()),
-            Container = isContainer ? new BlobContainerClient(url, BlobOptions()) : null,
-            Lake = new DataLakeServiceClient(serviceUrl, LakeOptions()),
+            Blobs = isContainer ? null : new BlobServiceClient(url, BlobOptions(http)),
+            Container = isContainer ? new BlobContainerClient(url, BlobOptions(http)) : null,
+            Lake = new DataLakeServiceClient(serviceUrl, LakeOptions(http)),
             Identity = Clean(url)!
         };
     }
 
     private static string? Clean(Uri? url) => url?.GetLeftPart(UriPartial.Path).TrimEnd('/');
 
-    private static BlobClientOptions BlobOptions() => WithRetry(new BlobClientOptions(BlobVersion));
-    private static DataLakeClientOptions LakeOptions() => WithRetry(new DataLakeClientOptions(DataLakeClientOptions.ServiceVersion.V2021_12_02));
-    private static QueueClientOptions QueueOptions() =>
-        WithRetry(new QueueClientOptions(QueueClientOptions.ServiceVersion.V2021_12_02) { MessageEncoding = QueueMessageEncoding.None });
+    private static BlobClientOptions BlobOptions(HttpClient? http) => Through(http, WithRetry(new BlobClientOptions(BlobVersion)));
+    private static DataLakeClientOptions LakeOptions(HttpClient? http) =>
+        Through(http, WithRetry(new DataLakeClientOptions(DataLakeClientOptions.ServiceVersion.V2021_12_02)));
+    private static QueueClientOptions QueueOptions(HttpClient? http) =>
+        Through(http, WithRetry(new QueueClientOptions(QueueClientOptions.ServiceVersion.V2021_12_02) { MessageEncoding = QueueMessageEncoding.None }));
+
+    private static T Through<T>(HttpClient? http, T options) where T : ClientOptions
+    {
+        if (http is not null)
+            options.Transport = new HttpClientTransport(http);
+        return options;
+    }
 
     /// <summary>Blobs that Azurite lost answer with a server error every time. Short pauses keep a source with many of them quick.</summary>
     private static T WithRetry<T>(T options) where T : ClientOptions

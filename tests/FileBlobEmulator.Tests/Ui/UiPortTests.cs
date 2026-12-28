@@ -252,52 +252,6 @@ public sealed class UiPortTests(UiPortTests.Server fixture) : IClassFixture<UiPo
     }
 
     /// <summary>Keeps cookies like a browser. Requests say that they come from the page itself, unless a test says otherwise.</summary>
-    private sealed class Browser : IDisposable
-    {
-        private readonly CookieContainer _cookies = new();
-        private readonly Uri _address;
-
-        public Browser(EmulatorProcess server)
-        {
-            _address = new Uri($"http://127.0.0.1:{server.UiPort}");
-            Http = new HttpClient(new SocketsHttpHandler { CookieContainer = _cookies }) { BaseAddress = _address };
-        }
-
-        public HttpClient Http { get; }
-        public string Cookie => _cookies.GetCookieHeader(_address);
-
-        public static async Task<Browser> SignedInAsync(EmulatorProcess server)
-        {
-            var browser = new Browser(server);
-            Assert.Equal(HttpStatusCode.OK, await browser.SignInAsync(TestAccount.Key));
-            return browser;
-        }
-
-        public async Task<HttpStatusCode> SignInAsync(string key, string? account = null)
-        {
-            using var response = await SendAsync(HttpMethod.Post, "/api/session", JsonContent.Create(new { key, account }));
-            return response.StatusCode;
-        }
-
-        public async Task<HttpStatusCode> StatusAsync(HttpMethod method, string path, params (string Name, string Value)[] headers)
-        {
-            using var response = await SendAsync(method, path, null, headers);
-            return response.StatusCode;
-        }
-
-        public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content = null, params (string Name, string Value)[] headers)
-        {
-            using var request = new HttpRequestMessage(method, new Uri(path, UriKind.Relative)) { Content = content };
-            foreach (var (name, value) in headers is [] ? [("Sec-Fetch-Site", "same-origin")] : headers)
-                request.Headers.TryAddWithoutValidation(name, value);
-            return await Http.SendAsync(request);
-        }
-
-        public Uri Endpoint(string service) => new(_address, $"/api/{service}/{Account}");
-        public T Options<T>(T options) where T : Azure.Core.ClientOptions => ClientDefaults.Apply(options, new HttpClientTransport(Http));
-
-        public void Dispose() => Http.Dispose();
-    }
 }
 
 file static class ServerClients

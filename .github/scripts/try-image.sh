@@ -51,4 +51,17 @@ connection="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKe
 docker run --rm --network "container:$name" -w /tmp -e MIGRATION_SOURCE="$connection" -e MIGRATION_TARGET="$connection" \
   --entrypoint migrate "$1" --include try --container copied
 [ "$(send GET /copied/hello.txt text/plain '' '')" = hello ] || { echo "The migration tool did not copy the blob." >&2; exit 1; }
+# The same through the web page, which starts the tool inside of the server.
+page="http://$(docker port "$name" 10003)"
+cookies="$(mktemp)"
+ask() { curl -sS --fail-with-body -b "$cookies" -c "$cookies" -H "Origin: $page" -H 'Content-Type: application/json' "$page/api/$1" "${@:2}"; }
+ask session -d "{\"key\":\"$key\"}" > /dev/null
+ask migration -d "{\"source\":\"$connection\",\"items\":[{\"kind\":\"container\",\"name\":\"try\",\"to\":\"paged/in/here\"}]}" > /dev/null
+for _ in $(seq 60); do
+  state="$(ask migration)"
+  [[ "$state" == *'"state":"running"'* ]] || break
+  sleep 1
+done
+rm -f "$cookies"
+[ "$(send GET /paged/in/here/hello.txt text/plain '' '')" = hello ] || { echo "The web page did not copy the blob: $state" >&2; exit 1; }
 echo "The image works."

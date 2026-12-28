@@ -182,6 +182,10 @@ internal sealed class ContentPlaces(S3ContentStore content) : IDisposable
         }
     }
 
+    /// <summary>The rules of AWS, and those of older buckets, which some compatible services still allow.</summary>
+    public static bool IsBucketName(string name) => name.Length is >= 3 and <= 63 && char.IsAsciiLetterOrDigit(name[0]) &&
+        char.IsAsciiLetterOrDigit(name[^1]) && name.All(letter => char.IsAsciiLetterOrDigit(letter) || letter is '.' or '-' or '_');
+
     public void Dispose() => _changing.Dispose();
 
     private async Task<long> AddAsync(string bucket)

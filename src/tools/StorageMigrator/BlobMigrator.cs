@@ -9,8 +9,19 @@ using Azure.Storage.Blobs.Specialized;
 namespace StorageMigrator;
 
 /// <summary>Copies containers with their blobs and snapshots.</summary>
-internal sealed class BlobMigrator(SourceAddress source, BlobServiceClient target, MigrationReport report, Journal journal, MigrationOptions options, bool hasDirectories)
+/// <param name="source">Account or container to copy.</param>
+/// <param name="target">Receives the containers.</param>
+/// <param name="lake">Null for a source without directories.</param>
+/// <param name="report">Hears about everything.</param>
+/// <param name="journal">Knows what earlier runs have copied.</param>
+/// <param name="options">What to do.</param>
+internal sealed class BlobMigrator(SourceAddress source, BlobServiceClient target, LakeMigrator? lake, MigrationReport report, Journal journal, MigrationOptions options)
 {
+    private readonly Settings _settings = new(journal, options);
+
+    // Containers of the target that this run has created, also for the folder of another source.
+    private readonly HashSet<string> _created = new(StringComparer.Ordinal);
+
     // Enough to keep a local server busy.
     public const int ParallelBlobs = 8;
 
@@ -18,44 +29,61 @@ internal sealed class BlobMigrator(SourceAddress source, BlobServiceClient targe
     {
         if (source.Container is { } single)
         {
-            if (options.Includes(single.Name))
-                await report.GuardAsync("container " + single.Name, () => CopyContainerAsync(single, null));
+            if (options.Selection.Find(ItemKind.Container, single.Name) is { } destination)
+                await report.CopyItemAsync(ItemKind.Container, "container", single.Name, () => CopyContainerAsync(single, destination, null));
             return;
         }
 
         await foreach (var container in source.Blobs!.GetBlobContainersAsync(BlobContainerTraits.Metadata))
         {
-            if (options.Includes(container.Name))
-                await report.GuardAsync("container " + container.Name, () => CopyContainerAsync(source.Blobs.GetBlobContainerClient(container.Name), container.Properties.Metadata));
+            if (options.Selection.Find(ItemKind.Container, container.Name) is { } destination)
+            {
+                await report.CopyItemAsync(ItemKind.Container, "container", container.Name,
+                    () => CopyContainerAsync(source.Blobs.GetBlobContainerClient(container.Name), destination, container.Properties.Metadata));
+            }
         }
     }
 
-    private async Task CopyContainerAsync(BlobContainerClient from, IDictionary<string, string>? metadata)
+    private async Task CopyContainerAsync(BlobContainerClient from, Destination destination, IDictionary<string, string>? metadata)
     {
-        Console.WriteLine("container " + from.Name);
-        var to = target.GetBlobContainerClient(options.TargetName(from.Name));
+        var to = target.GetBlobContainerClient(destination.Name);
         TargetContainer? copies = null;
         if (!options.DryRun)
         {
-            await PrepareAsync(from, to, metadata);
-            copies = await TargetContainer.OpenAsync(to, from.Name, report, journal, options.Overwrite);
+            await PrepareAsync(from, to, destination.Folder, metadata);
+            copies = await TargetContainer.OpenAsync(to, destination.Folder, from.Name, report, journal, options);
+            if (lake is not null)
+                copies.OnWritten = path => lake.OwnFileAsync(from.Name, destination, path);
         }
 
         report.Count("containers");
         var traits = await CanListTagsAsync(from) ? BlobTraits.Metadata | BlobTraits.Tags : BlobTraits.Metadata;
-        await Parallel.ForEachAsync(VersionsByNameAsync(from, traits), new ParallelOptions { MaxDegreeOfParallelism = ParallelBlobs }, async (versions, _) =>
+        await Parallel.ForEachAsync(VersionsByNameAsync(from, traits), report.AtOnce(ParallelBlobs), async (versions, _) =>
         {
             // Data Lake copies directories, together with their access control lists.
-            if (hasDirectories && versions[^1].Metadata.TryGetValue("hdi_isfolder", out var mark) && mark.Equals("true", StringComparison.OrdinalIgnoreCase))
+            if (lake is not null && versions[^1].Metadata.TryGetValue("hdi_isfolder", out var mark) && mark.Equals("true", StringComparison.OrdinalIgnoreCase))
                 return;
             await report.GuardAsync($"{from.Name}/{versions[^1].Name}", () => CopyBlobAsync(from, copies, versions));
         });
         copies?.ReportMissing();
+        if (lake is not null)
+            await report.GuardAsync($"directories and access control lists of {from.Name}", () => lake.CopyAsync(from.Name, destination, copies));
     }
 
     /// <summary>Creates the container, or compares the one that is there.</summary>
-    private async Task PrepareAsync(BlobContainerClient from, BlobContainerClient to, IDictionary<string, string>? metadata)
+    private async Task PrepareAsync(BlobContainerClient from, BlobContainerClient to, string folder, IDictionary<string, string>? metadata)
     {
+        if (folder.Length > 0)
+        {
+            // Public access of the source must not open everything else in the container.
+            if (await TargetContainer.CreateMissingAsync(to, null, options))
+                _created.Add(to.Name);
+            if (await IsSameContainerAsync(from, to))
+                throw new InvalidDataException("it cannot be copied into itself. Choose another container");
+            report.Note($"container {from.Name}: its metadata, public access and stored policies are not copied, because its blobs go into a folder");
+            return;
+        }
+
         BlobContainerAccessPolicy? policy = null;
         try
         {
@@ -68,28 +96,56 @@ internal sealed class BlobMigrator(SourceAddress source, BlobServiceClient targe
             report.Problem("container " + from.Name, "its metadata, public access or stored policies cannot be read with this SAS, set them in the target yourself. Its blobs are copied");
         }
 
-        if (await to.CreateIfNotExistsAsync(PublicAccessType.None, metadata) is not null)
+        async Task<string> MetadataAsync() => Settings.Describe((await to.GetPropertiesAsync()).Value.Metadata);
+        async Task<string> AccessAsync() => DescribeAccess((await to.GetAccessPolicyAsync()).Value);
+        var place = $"{to.Name} < {from.Name}";
+        if (await TargetContainer.CreateMissingAsync(to, metadata, options) || _created.Contains(to.Name))
         {
-            if (policy is not null)
-                await to.SetAccessPolicyAsync(policy.BlobPublicAccess, policy.SignedIdentifiers);
-            return;
+            _created.Add(to.Name);
+            await _settings.OwnAsync("metadata of container " + place, MetadataAsync);
+            await _settings.OwnAsync("access of container " + place, AccessAsync);
+            if (lake is not null)
+                await lake.OwnRootAsync(from.Name, new Destination(to.Name));
         }
 
-        var stored = (await to.GetPropertiesAsync()).Value;
-        var isSame = (metadata is null || TargetContainer.SameEntries(metadata, stored.Metadata)) &&
-                     (policy is null || policy.BlobPublicAccess == (stored.PublicAccess ?? PublicAccessType.None));
-        if (isSame)
-            return;
-        if (!options.Overwrite)
-        {
-            report.Problem("container " + from.Name, "its metadata or public access differs in the target, use --overwrite to replace it. Its blobs are copied");
-            return;
-        }
-
+        // The blobs are copied in any case.
         if (metadata is not null)
-            await to.SetMetadataAsync(metadata);
+        {
+            await report.GuardAsync($"metadata of container {from.Name}", () =>
+                _settings.CopyAsync("metadata of container " + place, Settings.Describe(metadata), MetadataAsync, () => to.SetMetadataAsync(metadata)));
+        }
+
         if (policy is not null)
-            await to.SetAccessPolicyAsync(policy.BlobPublicAccess, policy.SignedIdentifiers);
+        {
+            await report.GuardAsync($"public access and stored policies of container {from.Name}", () =>
+                _settings.CopyAsync("access of container " + place, DescribeAccess(policy), AccessAsync, () => to.SetAccessPolicyAsync(policy.BlobPublicAccess, policy.SignedIdentifiers)));
+        }
+    }
+
+    private static string DescribeAccess(BlobContainerAccessPolicy access) => $"{access.BlobPublicAccess}\n" + Settings.Describe(access.SignedIdentifiers.Select(policy =>
+        (policy.Id, policy.AccessPolicy?.PolicyStartsOn, policy.AccessPolicy?.PolicyExpiresOn, policy.AccessPolicy?.Permissions)));
+
+    /// <summary>
+    /// Whether both are one container, which can have several addresses. Its copies would be found and copied again
+    /// without an end. Only a blob tells, because a SAS may not be allowed to ask for the container.
+    /// </summary>
+    private static async Task<bool> IsSameContainerAsync(BlobContainerClient from, BlobContainerClient to)
+    {
+        await foreach (var page in from.GetBlobsAsync().AsPages(pageSizeHint: 1))
+        {
+            if (page.Values is not [var first, ..])
+                continue;
+            try
+            {
+                return (await to.GetBlobClient(first.Name).GetPropertiesAsync()).Value.ETag.ToString("H") == first.Properties.ETag?.ToString("H");
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Tags need a permission of their own, and accounts with directories may have none.</summary>
@@ -108,7 +164,7 @@ internal sealed class BlobMigrator(SourceAddress source, BlobServiceClient targe
         }
         catch (RequestFailedException ex) when (ex.Status is 400 or 409)
         {
-            MigrationReport.Note($"container {container.Name}: the source has no tags ({ex.ErrorCode})");
+            report.Note($"container {container.Name}: the source has no tags ({ex.ErrorCode})");
             return false;
         }
     }

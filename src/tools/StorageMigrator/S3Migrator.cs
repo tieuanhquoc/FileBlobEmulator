@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Globalization;
+using Amazon;
 using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
@@ -16,9 +17,13 @@ internal sealed class S3Migrator(IAmazonS3 source, string? bucket, BlobServiceCl
         SearchValues.Create(" +-./:=_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
 
     /// <summary>Address, region and credentials come from the variables and profiles that every tool for AWS uses.</summary>
-    public static AmazonS3Client CreateClient()
+    /// <param name="login">Used instead of them. They may be those of the server, and must not be sent to an address that someone else has chosen.</param>
+    /// <param name="connections">Null for the connections of the SDK.</param>
+    public static AmazonS3Client CreateClient(S3Login? login, HostedConnections? connections)
     {
-        var endpoint = Environment.GetEnvironmentVariable("AWS_ENDPOINT_URL_S3") ?? Environment.GetEnvironmentVariable("AWS_ENDPOINT_URL");
+        var endpoint = login is not null ? login.Endpoint
+            : Environment.GetEnvironmentVariable("AWS_ENDPOINT_URL_S3") ?? Environment.GetEnvironmentVariable("AWS_ENDPOINT_URL");
+        var region = login is not null ? login.Region : Environment.GetEnvironmentVariable("AWS_REGION");
         var config = new AmazonS3Config
         {
             // Other services than AWS seldom have a host name for every bucket, and may not know the newer checksums.
@@ -27,25 +32,33 @@ internal sealed class S3Migrator(IAmazonS3 source, string? bucket, BlobServiceCl
         if (endpoint is not null)
         {
             config.ServiceURL = endpoint;
-            config.AuthenticationRegion = Environment.GetEnvironmentVariable("AWS_REGION") ?? "us-east-1";
+            config.AuthenticationRegion = region ?? "us-east-1";
         }
 
-        return new AmazonS3Client(config);
+        if (connections is not null)
+            config.HttpClientFactory = connections.SourceFactory;
+        if (login is null)
+            return new AmazonS3Client(config);
+        if (endpoint is null)
+            config.RegionEndpoint = RegionEndpoint.GetBySystemName(region ?? "us-east-1");
+        return new AmazonS3Client(new BasicAWSCredentials(login.AccessKey, login.SecretKey), config);
     }
 
     public async Task RunAsync()
     {
         var names = bucket is not null ? [bucket] : ((await source.ListBucketsAsync()).Buckets ?? []).Select(item => item.BucketName).ToList();
-        foreach (var name in names.Where(options.Includes))
-            await report.GuardAsync("bucket " + name, () => CopyBucketAsync(name));
+        foreach (var name in names)
+        {
+            if (options.Selection.Find(ItemKind.Container, name) is { } destination)
+                await report.CopyItemAsync(ItemKind.Container, "bucket", name, () => CopyBucketAsync(name, destination));
+        }
     }
 
-    private async Task CopyBucketAsync(string name)
+    private async Task CopyBucketAsync(string name, Destination destination)
     {
-        Console.WriteLine("bucket " + name);
-        var container = options.TargetName(name);
-        if (!IsContainerName(container))
-            throw new InvalidDataException($"'{container}' is not a valid name for a container. Choose one with --include {name} --container <name>");
+        var container = destination.Name;
+        if (!options.ChoosesNamesLater && !IsContainerName(container))
+            throw new InvalidDataException($"'{container}' is not a valid name for a container. {options.Advice.Rename}");
         if (await IsOwnStoreAsync(name))
             throw new InvalidDataException("it holds the content of a FileBlobEmulator, which says nothing about names. Use the commands backup and restore of that server");
 
@@ -53,12 +66,12 @@ internal sealed class S3Migrator(IAmazonS3 source, string? bucket, BlobServiceCl
         TargetContainer? copies = null;
         if (!options.DryRun)
         {
-            await to.CreateIfNotExistsAsync();
-            copies = await TargetContainer.OpenAsync(to, name, report, journal, options.Overwrite);
+            await TargetContainer.CreateMissingAsync(to, null, options);
+            copies = await TargetContainer.OpenAsync(to, destination.Folder, name, report, journal, options);
         }
 
         report.Count("buckets");
-        await Parallel.ForEachAsync(ObjectsAsync(name), new ParallelOptions { MaxDegreeOfParallelism = BlobMigrator.ParallelBlobs }, async (item, token) =>
+        await Parallel.ForEachAsync(ObjectsAsync(name), report.AtOnce(BlobMigrator.ParallelBlobs), async (item, token) =>
             await report.GuardAsync($"{name}/{item.Key}", () => CopyObjectAsync(item, to, copies, token)));
         copies?.ReportMissing();
     }

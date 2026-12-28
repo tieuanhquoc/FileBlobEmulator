@@ -134,7 +134,7 @@ File shares, another account and the SDK for Go need the addresses of the table 
 
 ![Blobs of a container with the preview of a JSON file](docs/images/web-page-blobs.png)
 
-Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, folders, blobs, queues and tables: upload and download, renaming and moving, also to another container, metadata, tags, snapshots, SAS links, messages and entities with their types.
+Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, folders, blobs, queues and tables: upload and download, renaming and moving, also to another container, metadata, tags, snapshots, SAS links, messages and entities with their types. It can also [copy another storage service](#migrate-from-azure-azurite-or-s3) to this one.
 
 - The key is checked by the server and is not kept in the browser. Signing in ends when the server restarts, or after 12 hours without use.
 - The page has the rights of the account key. Publish the port only where you would also give out the key, and use HTTPS when others can listen.
@@ -163,6 +163,7 @@ All settings are environment variables.
 | `TABLE_PORTS` | Ports of the table service | `10002` |
 | `FILE_PORTS` | Ports of the file share service | `10004` |
 | `UI_PORT` | Port of the web page, `off` turns it off | `10003` |
+| `UI_MIGRATION` | Lets the web page [copy another storage service](#migrate-from-azure-azurite-or-s3) to this one, `off` turns it off | `on` |
 | `WEB_PORT` | Port of the [static website](#static-website), `off` turns it off | `10005` |
 | `GATEWAY_URL` | Address under which one port serves everything, see [One Domain](#one-domain-for-everything) | none, the gateway is off |
 | `GATEWAY_PORT` | Port of the gateway, needs `GATEWAY_URL` | `10006` |
@@ -376,7 +377,7 @@ az storage blob upload-batch --destination '$web' --source ./dist
 
 ## S3 and Database Servers
 
-[compose.sample.yml](compose.sample.yml) runs the server with PostgreSQL and a bucket. Without files of its own, the container needs no volume.
+[compose.sample.yml](compose.sample.yml) runs the server with PostgreSQL and a bucket. Without files of its own, the container needs no volume, except for a [migration in the web page](#in-the-web-page) of several runs.
 
 | Content | Metadata | Notes |
 |---------|----------|-------|
@@ -459,6 +460,7 @@ Used for content on disk and for SQLite.
 | `chunks/` | Blob content in files that are never changed after they were written. Not used with S3 |
 | `incoming/` | Uploads in progress. What a crash leaves here goes to `quarantine/` |
 | `quarantine/` | Files that no blob refers to after a crash. Safe to delete once nothing is missing |
+| `migrations/` | What the web page has [copied from other services](#migrate-from-azure-azurite-or-s3). Has to stay until the last run, [here is why](#in-the-web-page). Used with S3 and database servers too |
 
 - Use one server per directory. A second one refuses to start.
 - To back up, use the command [backup](#backup-and-restore), or stop the server and copy the whole directory. Copying only the database or only `chunks/` gives a directory the server refuses.
@@ -529,6 +531,23 @@ Requests without credentials worked in earlier versions. They are refused now.
 
 The migration tool copies a storage account or S3 buckets to a running FileBlobEmulator. It reads every blob and file back and compares it. The source is only read.
 
+### In the Web Page
+
+*Migrate* in the web page copies from a connection string, a URL with a SAS, or S3:
+
+1. **Check first** counts everything and names what cannot be copied. Nothing is written.
+2. **Choose what goes where:** each container can go to any container and folder of this server, also to new ones. In a folder, the settings of the source container, such as its metadata and access policies, are left out. Queues, tables and file shares can get another name.
+3. **Copy.** It goes on when the page is closed, and can be stopped and continued. Run it again before your applications switch, to copy what has changed.
+
+- The keys of the source stay in the memory of the page and of the running copy. They are not stored, so the page asks for them again after it was reloaded.
+- One copy runs at a time. It ends when the server stops. Start it again then, and only the rest is copied.
+- What was copied is remembered in `BLOB_ROOT/migrations`, without keys. Keep it until your applications have switched, in a container on a volume. Without it, the next run reads and compares everything, and what has changed in the source since then is reported as different instead of copied.
+- **The server connects to the address that is typed there.** So whoever has the account key can make it reach other machines of its network. Addresses where clouds hand out credentials, such as `169.254.169.254`, are refused. Set `UI_MIGRATION=off` when you do not need it, above all when the page can be reached from the internet.
+- **Addresses:** in a container, `localhost` is the container itself. Use the IP address of the computer. The Azure SDK loses the account in an address such as `http://azurite:20000/<account>`, so without an IP address the port has to be one from 10000 to 10004.
+- For large blobs, there has to be free space for temporary files in the container.
+
+### On the Command Line
+
 ```bash
 export MIGRATION_SOURCE="<connection string, URL with a SAS, or s3://bucket>"
 export MIGRATION_TARGET="<connection string of FileBlobEmulator>"
@@ -542,7 +561,9 @@ The tool is in the image since version 1.2. From source, it is `dotnet run --pro
 
 `--dry-run` counts everything and names what cannot be copied. `--help` lists all options.
 
-To move with only a short interruption, copy while the applications still use the source, stop them, run the same command again for what has changed, and give them the new connection string. The file `storage-migration.jsonl` in the current directory remembers what was copied, which is why the container gets that directory. It contains names, but no keys.
+To move with only a short interruption, copy while the applications still use the source, stop them, run the same command again for what has changed, and give them the new connection string. The file `storage-migration.jsonl` in the current directory remembers what was copied, which is why the container gets that directory. It contains names, but no keys. `--container <name>/<folder>` copies a single container into a folder.
+
+### What Is Copied
 
 | Source | Copied | Not copied |
 |--------|--------|------------|
@@ -550,13 +571,15 @@ To move with only a short interruption, copy while the applications still use th
 | S3 | Current objects with headers, metadata and tags | Older versions, access rules, lifecycle rules, objects in Glacier |
 
 - What is not copied because of an error is listed as `NOT COPIED` and the rest continues. The exit code is 2 then.
-- Data in the target that the tool did not write is compared, not replaced. `--overwrite` replaces it. What was deleted in the source is named and kept in the target.
+- Data in the target that the tool did not write is compared, not replaced. The same goes for metadata, access policies and access control lists of what is already there. `--overwrite`, or *Replace what is different here*, replaces them. What was deleted in the source is named and kept in the target.
+- Applications can use the target during the copy. A blob or entity that somebody else writes at the same moment is kept and reported, and so is a snapshot that somebody takes of a copy. File shares have no way to check that in one step, so do not write to the same files during the copy.
+- Until a blob of several steps or a file is complete, it has `storage_migrator` in its metadata. The next run goes on with it after an interruption, but only when everything in it comes from the source. Otherwise it is kept and reported.
 - ETags, creation times of blobs and timestamps of entities are new.
-- Messages stay in the source unless `--queue-messages` is given. They have to be received to be read, which hides them for up to 10 minutes and raises their dequeue count. Stop the consumers before.
+- Messages stay in the source unless `--queue-messages` is given or *Copy messages in queues* is on. They have to be received to be read, which hides them for up to 10 minutes and raises their dequeue count. Stop the consumers before.
 - Entities with `NaN` or infinite numbers cannot be written by the .NET client.
 - **Azure:** reading costs egress fees, the dry run tells how many bytes it will be. A SAS needs the permissions to read, list and read tags (`rlt`), and for access control lists of Data Lake also `e`. A SAS cannot read access policies, and one for a single container not its metadata either. The tool reports that. For an account with a hierarchical namespace, add `--data-lake` if the tool says that it could not find out.
 - **Azurite:** work on a copy. Stop Azurite, copy its whole data directory including the database, and start Azurite on the copy. Its garbage collection runs at startup and can delete content. Blobs it can no longer read are listed.
-- **S3:** credentials and address come from the usual variables, such as `AWS_PROFILE` and `AWS_ENDPOINT_URL_S3`. Metadata like `my-key` becomes `my_key`, because Azure does not allow the hyphen. A bucket whose name is not valid for a container needs `--container`. Changing only the tags of an object is not noticed by a later run.
+- **S3:** credentials and address come from the usual variables, such as `AWS_PROFILE` and `AWS_ENDPOINT_URL_S3`. Metadata like `my-key` becomes `my_key`, because Azure does not allow the hyphen. A bucket whose name is not valid for a container needs another name, with `--container` or in the web page. Changing only the tags of an object is not noticed by a later run.
 - The tool was tested with this server, Azurite and SeaweedFS. It was **not yet tested with Azure itself or AWS**.
 
 ## Development
