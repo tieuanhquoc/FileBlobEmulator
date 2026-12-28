@@ -8,6 +8,7 @@ import {
     type PublicAccessType,
     type Tags,
 } from "@azure/storage-blob";
+import { withBase } from "@/lib/base-path";
 import { request, RequestError } from "./problem";
 
 // The page is next to the server, so waiting long before a second try only hides that something is wrong.
@@ -24,7 +25,7 @@ export interface Page<T> {
 
 export type Access = "none" | PublicAccessType;
 
-const serviceUrl = (account: string) => `${location.origin}/api/blob/${account}`;
+const serviceUrl = (account: string) => `${location.origin}${withBase("/api/blob")}/${account}`;
 const container = (account: string, name: string) => new ContainerClient(`${serviceUrl(account)}/${name}`, credential, pipeline);
 
 /**

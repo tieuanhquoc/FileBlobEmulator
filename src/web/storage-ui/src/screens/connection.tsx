@@ -9,24 +9,21 @@ const services: { id: Service; label: string }[] = [
     { id: "blob", label: "Blob" },
     { id: "queue", label: "Queue" },
     { id: "table", label: "Table" },
+    { id: "file", label: "File" },
 ];
 
 export function Connection() {
     const session = useSession();
     const [addresses, setAddresses] = useState(() => Object.fromEntries(services.map(({ id }) => [id, serviceAddress(session, id)])) as Record<Service, string>);
-    const endpoint = (id: Service) => endpointAt(addresses[id], session.account);
-    const connectionString = [
-        `DefaultEndpointsProtocol=${location.protocol.replace(":", "")}`,
-        `AccountName=${session.account}`,
-        "AccountKey=<your key>",
-        ...services.map(({ id, label }) => `${label}Endpoint=${endpoint(id)}`),
-        "",
-    ].join(";");
+    const endpoint = (id: Service) => endpointAt(addresses[id], session);
+    const connectionString = (account: string, endpoints: string[]) =>
+        [`DefaultEndpointsProtocol=${location.protocol.replace(":", "")}`, `AccountName=${account}`, "AccountKey=<your key>", ...endpoints, ""].join(";");
 
     const change = (id: Service, address: string) => {
         setAddresses((previous) => ({ ...previous, [id]: address }));
-        if (!address.trim() || isAddress(address)) setServiceAddress(session, id, address);
+        if (!address.trim() || isAddress(address, session)) setServiceAddress(session, id, address);
     };
+    const isWrong = (id: Service) => addresses[id].trim() !== "" && !isAddress(addresses[id], session);
 
     return (
         <>
@@ -50,8 +47,8 @@ export function Connection() {
                                     placeholder={defaultAddress(session, id)}
                                     value={addresses[id]}
                                     onChange={(address) => change(id, address)}
-                                    isInvalid={addresses[id].trim() !== "" && !isAddress(addresses[id])}
-                                    hint={addresses[id].trim() !== "" && !isAddress(addresses[id]) ? "Write it like http://storage.example.com:10000" : undefined}
+                                    isInvalid={isWrong(id)}
+                                    hint={isWrong(id) ? "Write it like http://storage.example.com:10000" : undefined}
                                 />
                             ))}
                         </section>
@@ -69,8 +66,35 @@ export function Connection() {
                                 <h2 className="text-md font-semibold">Connection string</h2>
                                 <p className="mt-1 text-sm text-tertiary">Put your account key in place of &lt;your key&gt;. This page does not know it.</p>
                             </header>
-                            <CopyField text={connectionString} label="connection string" />
+                            <CopyField
+                                text={connectionString(
+                                    session.account,
+                                    // By the path, file shares are only found with the name below.
+                                    services.filter(({ id }) => !session.goesByPath || id !== "file").map(({ id, label }) => `${label}Endpoint=${endpoint(id)}`),
+                                )}
+                                label="connection string"
+                            />
                         </section>
+                        {session.goesByPath && (
+                            <section className="flex flex-col gap-3">
+                                <header>
+                                    <h2 className="text-md font-semibold">File shares, and queues and tables in .NET</h2>
+                                    <p className="mt-1 text-sm text-tertiary">
+                                        Here the name of the account says which service is meant, and the key is the same. File shares need this in every language. The SDK for .NET
+                                        needs it for queues and tables too, because it loses the path of an address.
+                                    </p>
+                                </header>
+                                {services
+                                    .filter(({ id }) => id !== "blob")
+                                    .map(({ id, label }) => (
+                                        <CopyField
+                                            key={id}
+                                            text={connectionString(`${session.account}-${id}`, [`${label}Endpoint=${endpoint("blob")}`])}
+                                            label={`${label} connection string`}
+                                        />
+                                    ))}
+                            </section>
+                        )}
                     </div>
                 </Card>
             </Body>

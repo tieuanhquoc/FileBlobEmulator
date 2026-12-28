@@ -121,7 +121,12 @@ func main() {
 	check("table types", back.Properties["Total"] == 3.5 && back.Properties["Big"] == aztables.EDMInt64(9007199254740993) && back.Properties["Paid"] == true)
 	must(table.Delete(ctx, nil))
 
-	checkShare(connection, name, large)
+	// Behind a gateway that goes by the path, file shares have a connection string of their own.
+	fileConnection := os.Getenv("STORAGE_FILE_CONNECTION")
+	if fileConnection == "" {
+		fileConnection = connection
+	}
+	checkShare(fileConnection, name, large)
 	checkLake(connection, service, name, large)
 
 	if _, err := service.CreateContainer(ctx, "clients-shared", nil); err != nil && !bloberror.HasCode(err, bloberror.ContainerAlreadyExists) {

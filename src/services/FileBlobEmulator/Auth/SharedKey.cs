@@ -16,27 +16,32 @@ internal static class SharedKey
         "If-Modified-Since", "If-Match", "If-None-Match", "If-Unmodified-Since", "Range"
     ];
 
-    public static bool IsValid(StorageRequest request, string scheme, string signature, IReadOnlyList<byte[]> keys)
+    /// <param name="request">The request that was signed.</param>
+    /// <param name="scheme">SharedKey or SharedKeyLite.</param>
+    /// <param name="account">The name the client signed with, one of <see cref="StorageRequest.SigningNames"/>.</param>
+    /// <param name="signature">What the client sent.</param>
+    /// <param name="keys">Every key that is valid.</param>
+    public static bool IsValid(StorageRequest request, string scheme, string account, string signature, IReadOnlyList<byte[]> keys)
     {
         // SDKs sort header names either by character code or linguistically. The two differ only when a metadata
         // name contains an underscore, so both orders are accepted.
         return new[] { StringComparer.Ordinal, StringComparer.InvariantCulture }
-            .Select(order => TextToSign(request, scheme, order))
+            .Select(order => TextToSign(request, scheme, account, order))
             .Distinct(StringComparer.Ordinal)
             .Any(text => keys.Any(key => Matches(Sign(key, text), signature)));
     }
 
-    private static string TextToSign(StorageRequest request, string scheme, StringComparer order)
+    private static string TextToSign(StorageRequest request, string scheme, string account, StringComparer order)
     {
         var lite = scheme.Equals("SharedKeyLite", StringComparison.OrdinalIgnoreCase);
         return (request.Service, lite) switch
         {
-            (ServiceKind.Table, true) => $"{SignedDate(request)}\n{ShortResource(request)}",
+            (ServiceKind.Table, true) => $"{SignedDate(request)}\n{ShortResource(request, account)}",
             (ServiceKind.Table, false) =>
-                $"{request.Method}\n{request.Header("Content-MD5")}\n{request.Header("Content-Type")}\n{SignedDate(request)}\n{ShortResource(request)}",
+                $"{request.Method}\n{request.Header("Content-MD5")}\n{request.Header("Content-Type")}\n{SignedDate(request)}\n{ShortResource(request, account)}",
             (_, true) =>
-                $"{request.Method}\n{request.Header("Content-MD5")}\n{request.Header("Content-Type")}\n{DateUnlessStorageDate(request)}\n{StorageHeaders(request, order)}{ShortResource(request)}",
-            _ => FullText(request, order)
+                $"{request.Method}\n{request.Header("Content-MD5")}\n{request.Header("Content-Type")}\n{DateUnlessStorageDate(request)}\n{StorageHeaders(request, order)}{ShortResource(request, account)}",
+            _ => FullText(request, account, order)
         };
     }
 
@@ -46,7 +51,7 @@ internal static class SharedKey
     public static bool Matches(string expected, string actual) =>
         CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(actual));
 
-    private static string FullText(StorageRequest request, StringComparer order)
+    private static string FullText(StorageRequest request, string account, StringComparer order)
     {
         var text = new StringBuilder(request.Method).Append('\n');
         foreach (var name in StandardHeaders)
@@ -60,7 +65,7 @@ internal static class SharedKey
             text.Append(value).Append('\n');
         }
 
-        text.Append(StorageHeaders(request, order)).Append('/').Append(request.Account).Append(request.RawPath);
+        text.Append(StorageHeaders(request, order)).Append('/').Append(account).Append(request.RawPath);
         foreach (var group in request.RawQuery.GroupBy(pair => pair.Name, StringComparer.Ordinal).OrderBy(group => group.Key, StringComparer.Ordinal))
         {
             var values = group.Select(pair => StorageRequest.DecodeQueryValue(pair.Value))
@@ -83,10 +88,10 @@ internal static class SharedKey
         return text.ToString();
     }
 
-    private static string ShortResource(StorageRequest request)
+    private static string ShortResource(StorageRequest request, string account)
     {
         var comp = request.RawQuery.FirstOrDefault(pair => pair.Name.Equals("comp", StringComparison.Ordinal)).Value;
-        return $"/{request.Account}{request.RawPath}{(comp is null ? "" : "?comp=" + comp)}";
+        return $"/{account}{request.RawPath}{(comp is null ? "" : "?comp=" + comp)}";
     }
 
     private static string? DateUnlessStorageDate(StorageRequest request) =>

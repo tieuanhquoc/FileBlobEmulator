@@ -19,7 +19,7 @@ The server is `src/services/FileBlobEmulator`. Every request takes the same way:
 |---|---|
 | Startup, ports, `/health` | `src/services/FileBlobEmulator/Program.cs` |
 | Settings from environment variables | `src/services/FileBlobEmulator/Hosting/ServerOptions.cs` |
-| One port for all services by host name | `src/services/FileBlobEmulator/Hosting/Gateway.cs` |
+| One port for all services, by host name or by path | `src/services/FileBlobEmulator/Hosting/Gateway.cs`, `src/services/FileBlobEmulator/Hosting/PathRouting.cs`, `src/services/FileBlobEmulator/Http/Mount.cs` |
 | Request pipeline, errors, batch bodies, conditions, CORS | `src/services/FileBlobEmulator/Http/` |
 | Account key, SAS, Entra token, permission checks | `src/services/FileBlobEmulator/Auth/` |
 | Opening a store, `verify`, reading a store for a command | `src/services/FileBlobEmulator/Storage/` |
@@ -82,6 +82,8 @@ CI runs CodeQL, a build where every warning is an error, the tests of the web pa
 - A path that works with curl can still fail with an SDK. SDKs sign the encoded URL and depend on headers. Test with an SDK.
 - What a request is addressed to is decided by `ServerOptions.FindSite`. Do not look at `LocalPort` elsewhere to find the service.
 - The names of the gateway need `core.` after the service, because the SDK for Python finds the account only with it.
+- With `GATEWAY_ROUTING=path`, SDKs lose the prefix of an address in some places, and what is left is a valid address of a blob. Try every change there with all SDKs of `tests/clients`. File shares have no prefix for that reason.
+- With `GATEWAY_ROUTING=path`, the web page and stored content have the same origin. `PathRouting.Isolate` keeps stored pages from using the session.
 - An operation needs an entry in the operation table of its service. The SAS letters and object types there decide who may call it.
 - Only `RequestAuthenticator` decides about access. For a request inside another one, such as a copy source or a part of a batch, pass it the outer `Grant` instead of skipping the check.
 - An `x-ms-` header that is not in `KnownHeaders.cs` or in the `Accepts` of its route is refused. Add one only together with the code that acts on it.

@@ -18,6 +18,8 @@ services:
       BLOB_ACCOUNT_NAME: devstoreaccount1
       # Behind a proxy for example https://storage.example.com.
       GATEWAY_URL: ${GATEWAY_URL:-http://storage.localhost:10006}
+      # "path" needs only the name in GATEWAY_URL, "host" one name per service.
+      GATEWAY_ROUTING: ${GATEWAY_ROUTING:-host}
       # The public key of the storage emulator. Use another one when others can reach the ports.
       BLOB_ACCOUNT_KEY: ${BLOB_ACCOUNT_KEY:-Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==}
       METADATA_STORE: postgres

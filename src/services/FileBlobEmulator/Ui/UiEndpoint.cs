@@ -26,7 +26,7 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
 
     // Everything the page needs comes from this server.
     private const string PagePolicy =
-        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; " +
+        "default-src 'none'; script-src {0}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; " +
         "connect-src 'self'; media-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
     // Stored content belongs to someone else. Opened as a page it must not run with the session of the person who looks at it.
@@ -43,7 +43,9 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
         headers.XContentTypeOptions = "nosniff";
         headers["Referrer-Policy"] = "no-referrer";
         headers["Cross-Origin-Resource-Policy"] = "same-origin";
-        headers.ContentSecurityPolicy = PagePolicy;
+        // Below a prefix, the rest of the origin is stored content, which must not become a script of the page.
+        headers.ContentSecurityPolicy = PagePolicy.Replace("{0}",
+            http.Request.PathBase.HasValue ? $"{http.Request.Scheme}://{http.Request.Host}{http.Request.PathBase}/assets/" : "'self'", StringComparison.Ordinal);
 
         // The raw target, because names of blobs may contain encoded slashes.
         var target = http.Features.GetRequiredFeature<IHttpRequestFeature>().RawTarget;
@@ -138,7 +140,7 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
                 return;
             case "DELETE":
                 sessions.End(token);
-                http.Response.Cookies.Delete(name);
+                http.Response.Cookies.Delete(name, new CookieOptions { Path = CookiePath(http.Request) });
                 await http.Response.WriteAsJsonAsync(Describe(http, false), http.RequestAborted);
                 return;
             case "POST":
@@ -162,7 +164,7 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
 
         http.Response.Cookies.Append(name, sessions.Start(), new CookieOptions
         {
-            HttpOnly = true, SameSite = SameSiteMode.Strict, Secure = http.Request.IsHttps, Path = "/", IsEssential = true
+            HttpOnly = true, SameSite = SameSiteMode.Strict, Secure = http.Request.IsHttps, Path = CookiePath(http.Request), IsEssential = true
         });
         await http.Response.WriteAsJsonAsync(Describe(http, true), http.RequestAborted);
     }
@@ -182,11 +184,17 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
                 MetadataKind.MySql => "MySQL",
                 _ => "SQLite"
             },
-            ports = new { blob = PortOf(ServiceKind.Blob), queue = PortOf(ServiceKind.Queue), table = PortOf(ServiceKind.Table) },
+            ports = new { blob = PortOf(ServiceKind.Blob), queue = PortOf(ServiceKind.Queue), table = PortOf(ServiceKind.Table), file = PortOf(ServiceKind.File) },
             // Someone who came through the gateway may not reach the ports at all.
             addresses = options.Gateway is { } gateway && http.Connection.LocalPort == gateway.Port
-                ? new { blob = gateway.EndpointOf(ServiceKind.Blob), queue = gateway.EndpointOf(ServiceKind.Queue), table = gateway.EndpointOf(ServiceKind.Table) }
-                : null
+                ? new
+                {
+                    blob = gateway.EndpointOf(ServiceKind.Blob), queue = gateway.EndpointOf(ServiceKind.Queue),
+                    table = gateway.EndpointOf(ServiceKind.Table), file = gateway.EndpointOf(ServiceKind.File)
+                }
+                : null,
+            // These addresses are complete, the account does not come after them.
+            goesByPath = http.Request.PathBase.HasValue
         };
 
     private int? PortOf(ServiceKind kind) => options.Ports.Where(port => port.Value == kind).Select(port => (int?)port.Key).FirstOrDefault();
@@ -215,7 +223,7 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
         var link = new DefaultHttpContext();
         link.Features.GetRequiredFeature<IHttpRequestFeature>().RawTarget = $"{path}?{query}";
         link.Request.Host = new HostString("localhost");
-        var text = SasToken.ServiceText(StorageRequest.Parse(link, ServiceKind.Blob, options.Account.Name));
+        var text = SasToken.ServiceText(StorageRequest.Parse(link, ServiceKind.Blob, options.Account.Name), options.Account.Name);
         var signature = SharedKey.Sign(options.Account.Keys[0], text);
         await http.Response.WriteAsJsonAsync(new { path, query = $"{query}&sig={Uri.EscapeDataString(signature)}" }, http.RequestAborted);
     }
@@ -298,6 +306,8 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
     // Cookies are shared by all ports of a host. The port as the browser sees it keeps servers on one machine apart.
     private static string CookieName(HttpRequest request) =>
         "storage-ui-" + (request.Host.Port ?? (request.IsHttps ? 443 : 80)).ToString(CultureInfo.InvariantCulture);
+
+    private static string CookiePath(HttpRequest request) => request.PathBase.HasValue ? request.PathBase.Value! : "/";
 
     /// <summary>Returns null after it has answered a body that cannot be read.</summary>
     private static async Task<T?> ReadAsync<T>(HttpContext http) where T : class

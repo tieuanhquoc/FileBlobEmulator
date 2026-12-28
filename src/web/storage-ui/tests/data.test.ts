@@ -6,7 +6,7 @@ import { decodeMessage } from "@/lib/decode-message";
 import { formatAge, formatSize } from "@/lib/format";
 import { canBeText, crumbsOf, isMetadata, lastPart, nameRules, parsePairs } from "@/lib/names";
 import { runAll } from "@/lib/run-all";
-import { endpointAt, linkAt } from "@/lib/service-address";
+import { endpointAt, isAddress, linkAt } from "@/lib/service-address";
 
 describe("entities", () => {
     const json = String.raw`{"odata.etag":"W/\"1\"","PartitionKey":"p","RowKey":"1","Timestamp":"2026-12-25T00:00:00Z","Whole":3,"Low":-5,"Point":3.0,"Small":1.5e-7,"Text":"3.0 and \"4\" \\","Yes":true,"Gone":null,"Big@odata.type":"Edm.Int64","Big":"9007199254740993","Odd@odata.type":"Edm.Double","Odd":"NaN"}`;
@@ -81,14 +81,25 @@ test("a key and a connection string are both understood", () => {
 });
 
 test("the account is in the address once, in the path or in the host name", () => {
-    expect(endpointAt("http://localhost:10000/", "me")).toBe("http://localhost:10000/me");
-    expect(endpointAt("https://me.blob.example.com", "me")).toBe("https://me.blob.example.com");
-    expect(endpointAt("https://me.blob.example.com:8443/", "Me")).toBe("https://me.blob.example.com:8443");
-    expect(endpointAt("https://media.example.com", "me")).toBe("https://media.example.com/me");
+    const me = { account: "me", goesByPath: false };
+    expect(endpointAt("http://localhost:10000/", me)).toBe("http://localhost:10000/me");
+    expect(endpointAt("https://me.blob.example.com", me)).toBe("https://me.blob.example.com");
+    expect(endpointAt("https://me.blob.example.com:8443/", { ...me, account: "Me" })).toBe("https://me.blob.example.com:8443");
+    expect(endpointAt("https://media.example.com", me)).toBe("https://media.example.com/me");
     // While it is being typed.
-    expect(endpointAt("http", "me")).toBe("http/me");
-    expect(linkAt("http://localhost:10000", "me", "/me/c/a%20b?sig=1")).toBe("http://localhost:10000/me/c/a%20b?sig=1");
-    expect(linkAt("https://me.blob.example.com", "me", "/me/c/a%20b?sig=1")).toBe("https://me.blob.example.com/c/a%20b?sig=1");
+    expect(endpointAt("http", me)).toBe("http/me");
+    expect(linkAt("http://localhost:10000", me, "/me/c/a%20b?sig=1")).toBe("http://localhost:10000/me/c/a%20b?sig=1");
+    expect(linkAt("https://me.blob.example.com", me, "/me/c/a%20b?sig=1")).toBe("https://me.blob.example.com/c/a%20b?sig=1");
+    expect(isAddress("http://localhost:10000/me", me)).toBe(false);
+});
+
+test("the account is not in the address of a gateway with a single host name", () => {
+    const me = { account: "me", goesByPath: true };
+    expect(endpointAt("https://storage.example.com/", me)).toBe("https://storage.example.com");
+    expect(endpointAt("https://storage.example.com/_queue", me)).toBe("https://storage.example.com/_queue");
+    expect(linkAt("https://storage.example.com", me, "/me/c/a%20b?sig=1")).toBe("https://storage.example.com/c/a%20b?sig=1");
+    expect(isAddress("https://storage.example.com/_queue", me)).toBe(true);
+    expect(isAddress("https://storage.example.com/_queue?a=1", me)).toBe(false);
 });
 
 test("only Base64 of readable text is decoded", () => {

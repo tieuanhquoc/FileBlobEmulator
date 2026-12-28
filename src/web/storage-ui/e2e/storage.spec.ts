@@ -87,6 +87,7 @@ test.describe("signing in", () => {
     }
 
     test("everything works on an address that is not localhost", async ({ page, server }) => {
+        test.skip(server.byPath, "The page has only the name of the gateway.");
         const url = server.url.replace("localhost", "storage.test");
         const name = await server.newContainer();
         await server.putBlob(name, "a.txt", "plain");
@@ -116,6 +117,43 @@ test.describe("signing in", () => {
         await expect(page.getByText("Link copied")).toBeVisible();
         expect(await page.locator("body").getAttribute("data-copied")).toBe(link);
     });
+});
+
+test("works below the prefix of a gateway with a single host name", async ({ page, request }) => {
+    const own = new StorageServer();
+    await own.start({ GATEWAY_ROUTING: "path" });
+    try {
+        const { origin } = new URL(own.url);
+        const name = await own.newContainer();
+        await own.putBlob(name, "a b.txt", "hello");
+        await own.putBlob(name, "page.html", "<title>before</title><script>document.title = 'it ran ' + origin</script>", { "Content-Type": "text/html" });
+        await signIn(page, own);
+        await expect(page).toHaveURL(`${own.url}/containers`);
+        await page.getByRole("link", { name: "Connection" }).click();
+        await expect(page).toHaveURL(`${own.url}/connection`);
+        const start = `DefaultEndpointsProtocol=http;AccountName=${own.account}`;
+        await expect(page.getByLabel("connection string", { exact: true })).toHaveValue(
+            `${start};AccountKey=<your key>;BlobEndpoint=${origin};QueueEndpoint=${origin}/_queue;TableEndpoint=${origin}/_table;`,
+        );
+        await expect(page.getByLabel("File connection string", { exact: true })).toHaveValue(`${start}-file;AccountKey=<your key>;FileEndpoint=${origin};`);
+
+        await page.goto(`${own.url}/containers/${name}?blob=a%20b.txt`);
+        await page.getByRole("button", { name: "SAS link" }).click();
+        await page.getByRole("dialog").getByRole("button", { name: "Create link" }).click();
+        const link = page.getByRole("dialog").getByRole("textbox", { name: "Link", exact: true });
+        await expect(link).toHaveValue(new RegExp(`^${origin}/${name}/a%20b\\.txt\\?`));
+        expect(await (await request.get(await link.inputValue())).text()).toBe("hello");
+
+        // Stored pages have the same address as this page. They are shown, but nothing in them runs.
+        const { path, query } = (await (await own.send("POST", "sas", { "Content-Type": "application/json" }, JSON.stringify({ container: name, blob: "page.html", permissions: "r", hours: 1 }))).json()) as {
+            path: string;
+            query: string;
+        };
+        await page.goto(`${origin}${path.slice(own.account.length + 1)}?${query}`);
+        await expect(page).toHaveTitle("before");
+    } finally {
+        await own.stop();
+    }
 });
 
 test.describe("containers", () => {
@@ -521,7 +559,7 @@ test.describe("blobs", () => {
         const dialog = page.getByRole("dialog");
         await dialog.getByRole("button", { name: "Create link" }).click();
         const link = await dialog.getByRole("textbox", { name: "Link", exact: true }).inputValue();
-        expect(link).toContain(`http://localhost:${server.blobPort}/`);
+        expect(link).toContain(`${server.blobAddress}/`);
         const answer = await request.get(link);
         expect(answer.status()).toBe(200);
         expect(await answer.text()).toBe("through the link");

@@ -15,19 +15,27 @@ const account = "testaccount";
 export class StorageServer {
     readonly account = account;
     readonly key = randomBytes(64).toString("base64");
+    /** Where the page is. */
     url = "";
-    blobPort = 0;
+    /** Where others reach the blobs, without the account. */
+    blobAddress = "";
+    /** The page is used through a gateway that has only one host name. */
+    byPath = false;
     private process?: ChildProcess;
     private directory = "";
     private cookie = "";
     private environment: NodeJS.ProcessEnv = {};
 
-    /** @param settings Variables besides the ports, the account and the directory. */
+    /**
+     * @param settings Variables besides the ports, the account and the directory. With GATEWAY_ROUTING=path, here or for
+     * the whole run, the page is used through a gateway with a single host name.
+     */
     async start(settings: Record<string, string> = {}): Promise<void> {
         this.directory = await mkdtemp(join(tmpdir(), "storage-ui-"));
-        const [blob, queue, table, ui, file, web] = await takePorts(6);
-        this.blobPort = blob!;
-        this.url = `http://localhost:${ui}`;
+        const [blob, queue, table, ui, file, web, gateway] = await takePorts(7);
+        this.byPath = { ...process.env, ...settings }["GATEWAY_ROUTING"] === "path";
+        this.url = this.byPath ? `http://localhost:${gateway}/_ui` : `http://localhost:${ui}`;
+        this.blobAddress = `http://localhost:${this.byPath ? gateway : blob}`;
         this.environment = {
             ...process.env,
             BLOB_ACCOUNT_NAME: account,
@@ -39,6 +47,7 @@ export class StorageServer {
             FILE_PORTS: String(file),
             UI_PORT: String(ui),
             WEB_PORT: String(web),
+            ...(this.byPath && { GATEWAY_URL: `http://localhost:${gateway}`, GATEWAY_PORT: String(gateway) }),
             ...settings,
         };
         await this.run();
@@ -59,7 +68,7 @@ export class StorageServer {
         const response = await fetch(`${this.url}/api/${path}`, {
             method,
             body,
-            headers: { Origin: this.url, Cookie: this.cookie, "x-ms-version": "2021-12-02", ...headers },
+            headers: { Origin: new URL(this.url).origin, Cookie: this.cookie, "x-ms-version": "2021-12-02", ...headers },
         });
         if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`);
         return response;
@@ -124,7 +133,7 @@ export class StorageServer {
         }
         const response = await fetch(`${this.url}/api/session`, {
             method: "POST",
-            headers: { Origin: this.url, "Content-Type": "application/json" },
+            headers: { Origin: new URL(this.url).origin, "Content-Type": "application/json" },
             body: JSON.stringify({ key: this.key }),
         });
         this.cookie = response.headers.get("set-cookie")!.split(";")[0]!;

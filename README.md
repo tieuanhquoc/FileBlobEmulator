@@ -50,7 +50,7 @@ dotnet run --project src/services/FileBlobEmulator
 DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=http://<name>.blob.core.storage.localhost:10006;QueueEndpoint=http://<name>.queue.core.storage.localhost:10006;TableEndpoint=http://<name>.table.core.storage.localhost:10006;FileEndpoint=http://<name>.file.core.storage.localhost:10006;
 ```
 
-This connection string works in all Azure SDKs and the Azure CLI. The *Connection* page of the web page shows it ready to copy, without the key and the file shares. The address for Data Lake is `http://<name>.dfs.core.storage.localhost:10006`.
+This connection string works in all Azure SDKs and the Azure CLI. The *Connection* page of the web page shows it ready to copy, without the key. The address for Data Lake is `http://<name>.dfs.core.storage.localhost:10006`.
 
 Names that end in `.localhost` lead to your own computer in every browser, on macOS and on most Linux systems. Where an application does not find them, for example on Windows or in another container, use the ports below.
 
@@ -166,6 +166,7 @@ All settings are environment variables.
 | `WEB_PORT` | Port of the [static website](#static-website), `off` turns it off | `10005` |
 | `GATEWAY_URL` | Address under which one port serves everything, see [One Domain](#one-domain-for-everything) | none, the gateway is off |
 | `GATEWAY_PORT` | Port of the gateway, needs `GATEWAY_URL` | `10006` |
+| `GATEWAY_ROUTING` | `host` tells the services apart by the host name, `path` by the path, so that [a single name](#with-a-single-name) is enough | `host` |
 | `ENTRA_TOKENS` | `false` refuses Entra ID tokens on all ports | `true`, with `GATEWAY_URL` `false` |
 | `BLOB_VERSIONING` | `true` keeps the old version of every blob that is changed or deleted | `false` |
 | `CONTAINER_RETENTION_DAYS` | Days during which a deleted container can be restored, up to 365 | `0` |
@@ -195,7 +196,17 @@ Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_A
 
 ## One Domain for Everything
 
-With `GATEWAY_URL=https://storage.example.com` the server opens one more port, 10006, where the host name decides instead of the port. A proxy or tunnel that has the certificate only needs to send all these names there:
+With `GATEWAY_URL=https://storage.example.com` the server opens one more port, 10006, that serves everything. A proxy or tunnel that has the certificate only needs to send requests there. There are two ways to tell the services apart:
+
+| | By host name (`GATEWAY_ROUTING=host`) | By path (`GATEWAY_ROUTING=path`) |
+|---|---|---|
+| Names in DNS and in the certificate | One per service | **One** |
+| Connection strings | One for everything | A second one for file shares, and one per service in .NET |
+| [Static website](#static-website) | Yes | No |
+
+### With a Name per Service
+
+This is the default. The host name decides, as in Azure:
 
 | Name | Leads to |
 |------|----------|
@@ -213,18 +224,61 @@ The names are built like those of Azure, so the short connection string works:
 DefaultEndpointsProtocol=https;AccountName=<account>;AccountKey=<key>;EndpointSuffix=core.storage.example.com
 ```
 
-The services cannot be told apart by a path such as `/blob`. SDKs would read the names of containers wrongly, and the path is part of the signature.
+A wildcard certificate covers only one level, so `*.storage.example.com` is not enough. The certificate has to list the names above. The proxy has to pass on the `Host` header unchanged, otherwise the gateway answers 404.
 
-- **Certificate:** a wildcard covers only one level, so `*.storage.example.com` is not enough. The certificate has to list the names above.
-- **`Host` header:** the proxy has to pass it on unchanged. Otherwise the gateway answers 404.
+### With a Single Name
+
+With `GATEWAY_ROUTING=path` as well, one name leads to everything:
+
+| Address | Leads to |
+|------|----------|
+| `https://storage.example.com/_ui/` | Web page. A browser that opens `https://storage.example.com` is sent there |
+| `https://storage.example.com` | Blobs and Data Lake |
+| `https://storage.example.com/_queue` | Queues |
+| `https://storage.example.com/_table` | Tables |
+| `https://storage.example.com`, with the account name `<account>-file` | File shares |
+| `https://storage.example.com/_health` | `ok` when the server is ready |
+
+```
+DefaultEndpointsProtocol=https;AccountName=<account>;AccountKey=<key>;BlobEndpoint=https://storage.example.com;QueueEndpoint=https://storage.example.com/_queue;TableEndpoint=https://storage.example.com/_table;
+```
+
+SDKs lose the path of an address in some places. There, the name of the account says which service is meant, always with the same key:
+
+| For | Connection string |
+|------|----------|
+| File shares, in every language | `DefaultEndpointsProtocol=https;AccountName=<account>-file;AccountKey=<key>;FileEndpoint=https://storage.example.com;` |
+| Queues in .NET | `DefaultEndpointsProtocol=https;AccountName=<account>-queue;AccountKey=<key>;QueueEndpoint=https://storage.example.com;` |
+| Tables in .NET | `DefaultEndpointsProtocol=https;AccountName=<account>-table;AccountKey=<key>;TableEndpoint=https://storage.example.com;` |
+
+The *Connection* page shows all of them. When one of the SDKs [below](#what-is-supported) sends a request for queues, tables or file shares that would reach a blob, the server refuses it and says which account name is needed. It can only do so for clients that say what they are. **A program that signs requests by itself is not recognized**, so check its addresses.
+
+- **Path:** the proxy must not remove or change it, because it is part of the signature.
+- **`Host` header:** the proxy may change it.
+- **Old SDKs** (`Microsoft.Azure.Storage` 11 and before) do not say which service they are for. They need the account name `<account>-blob`, `-queue`, `-table` or `-file`, or a SAS for one service, and are refused otherwise. Only the package for file shares was tried.
+- **IP address:** SDKs look for the account in the path when the address is an IP, so use the name, also in your own network. Without DNS, an entry in the `hosts` file does, or the [ports of the services](#one-port-per-service).
+- **Data Lake with the Azure CLI** needs a SAS, `az storage fs ... --account-name <account> --blob-endpoint https://storage.example.com --sas-token <token>`. With the key, the CLI cannot find the name of the account in the address.
+- **SAS for queues and tables in .NET:** make them with clients that use the strings above. A `QueueClient` or `TableClient` that is given an address with `/_queue` or `/_table` signs or asks for the wrong thing.
+- **Stored web pages** open without scripts, because they have the same address as the web page of this server.
+
+### The Proxy
+
 - **HTTPS:** the server takes every request at this port for HTTPS when the address begins with `https`, unless the proxy sends `X-Forwarded-Proto: http`. Let only the proxy reach the port.
-- **HTTP/2:** turn it off in the proxy. With it, browsers send header names in lower case, and metadata that is saved in the web page loses its capitals.
+- **HTTP/2:** turn it off in the proxy. With it, browsers send header names in lower case, and metadata that is saved in the web page loses its capitals. With Caddy the capitals change either way, see below.
 - **Account key:** the key from the quick start is public. Use one of your own, for example from `openssl rand -base64 64`.
 - **Size:** the proxy must not limit or buffer uploads. Clients send up to several hundred MB in one request.
 - **Entra ID tokens** are refused on all ports once there is a gateway, because their signature is not checked and anyone could make one up. Only set `ENTRA_TOKENS=true` in a network where you trust everyone.
 - The other ports stay open. Do not publish them when only the gateway should be reachable.
 
-For nginx, with the names above in `server_name` and without `http2`:
+For Caddy with a single name:
+
+```
+storage.example.com {
+    reverse_proxy 127.0.0.1:10006
+}
+```
+
+For nginx, without `http2`:
 
 ```nginx
 server {
@@ -233,7 +287,7 @@ server {
     large_client_header_buffers 4 32k;     # long blob names with a SAS
 
     location / {
-        proxy_pass http://127.0.0.1:10006;
+        proxy_pass http://127.0.0.1:10006;  # nothing after the port, or the path changes
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -246,7 +300,7 @@ server {
 
 **Proxies written in Go**, such as Caddy, Traefik and cloudflared, change the capitals of metadata names: `mykey` is stored as `Mykey`. This was seen with the proxy of the Go library, not with these programs. It does not matter to clients that ignore capitals, like the SDK for .NET.
 
-The gateway was tried on 2026-12-28 with the SDKs and the Azure CLI below, and with Python, JavaScript and the Azure CLI behind a small HTTPS proxy written for that. The configuration for nginx was **not tried yet**.
+The gateway was tried on 2026-12-28 with the SDKs and the Azure CLI below, and with Python, JavaScript and the Azure CLI behind a small HTTPS proxy written for that. With a single name, the SDKs for .NET, Python, JavaScript and Go and the Azure CLI were tried the same day behind the same kind of proxy. The configurations for Caddy and nginx themselves were **not tried yet**.
 
 The [quick start](#quick-start) uses the same on one computer, without a proxy. When the address has a port of its own, the SDK for .NET refuses `EndpointSuffix` and needs the address of every service.
 
@@ -298,7 +352,7 @@ All of this is off until you turn it on, and the server enforces it: a protected
 
 ## Static Website
 
-Files in the container `$web` are served to everyone on port 10005, or at `<account>.web.core.<domain>` of the [gateway](#one-domain-for-everything), with an index document and an error page:
+Files in the container `$web` are served to everyone on port 10005, or at `<account>.web.core.<domain>` of a [gateway with a name per service](#with-a-name-per-service), with an index document and an error page:
 
 ```bash
 az storage blob service-properties update --static-website true --index-document index.html --404-document 404.html

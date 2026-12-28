@@ -6,6 +6,7 @@ import { Redirect, Route, Switch, useLocation } from "wouter";
 import { uploadBlob } from "@/api/blobs";
 import { readSession, type Session } from "@/api/session";
 import { LoadingIndicator } from "@/components/application/loading-indicator/loading-indicator";
+import { withBase } from "@/lib/base-path";
 import { containerKey } from "@/lib/blob-keys";
 import { countOf } from "@/lib/format";
 import { checkSession, sessionKey } from "@/lib/query-client";
@@ -93,7 +94,7 @@ export function App() {
 
     return (
         <I18nProvider locale="en-GB">
-            <RouterProvider navigate={navigate}>
+            <RouterProvider navigate={navigate} useHref={withBase}>
                 {session ? (
                     <SignedIn session={session} />
                 ) : error ? (

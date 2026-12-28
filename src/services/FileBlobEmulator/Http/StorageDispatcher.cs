@@ -44,13 +44,14 @@ public sealed class StorageDispatcher(
     /// <param name="http">The request to answer.</param>
     /// <param name="kind">The service it is for.</param>
     /// <param name="outer">Access that was proven in another way than by this request, such as a session of the UI.</param>
-    public async Task HandleAsync(HttpContext http, ServiceKind kind, Grant? outer = null)
+    /// <param name="mount">Where the service starts, in a gateway that goes by the path.</param>
+    public async Task HandleAsync(HttpContext http, ServiceKind kind, Grant? outer = null, Mount? mount = null)
     {
         var protocol = _protocols[kind];
         var requestId = Guid.NewGuid().ToString();
         try
         {
-            var request = StorageRequest.Parse(http, kind, account.Name);
+            var request = StorageRequest.Parse(http, kind, account.Name, mount);
             requestId = request.RequestId;
             AddCommonHeaders(request);
             if (HttpMethods.IsOptions(request.Method))
@@ -60,6 +61,7 @@ public sealed class StorageDispatcher(
             }
 
             Cors.AddHeaders(request, await properties.GetAsync(kind));
+            Hosting.PathRouting.CheckClient(request);
             var route = protocol.Resolve(request);
             var grant = await authenticator.AuthorizeAsync(request, route.Operation, protocol.LoadAccessAsync, outer);
             KnownHeaders.Check(request, route);
@@ -135,14 +137,14 @@ public sealed class StorageDispatcher(
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Fragment.Length > 0 || url.Contains('\\', StringComparison.Ordinal))
             throw StorageException.InvalidHeader("x-ms-copy-source", url);
         // Only this server is a valid source. Fetching any URL a client names would let it reach internal services.
-        if (FindService(uri, request) is not var (kind, host) || !sources.TryGetValue(kind, out var read))
+        if (FindService(uri, request) is not var (kind, host, mount) || !sources.TryGetValue(kind, out var read))
             throw new StorageException(400, "CannotVerifyCopySource", "The copy source has to be on this server, under the same host name as the request, and in a service this operation can copy from.");
 
         var http = CreateContext(request, "GET", uri.PathAndQuery);
         http.Request.Host = host;
         if (request.Header("x-ms-copy-source-authorization") is { } authorization)
             http.Request.Headers.Authorization = authorization;
-        var source = StorageRequest.Parse(http, kind, account.Name);
+        var source = StorageRequest.Parse(http, kind, account.Name, mount);
         // It names something to read or move, not an operation on it. Those have permissions and checks of their own.
         if (source.HasQuery("comp") || source.HasQuery("restype"))
             throw StorageException.InvalidHeader("x-ms-copy-source", url);
@@ -155,7 +157,7 @@ public sealed class StorageDispatcher(
     /// The service of this server that a URL points to and the name to ask it by, or null when it is another server. The
     /// name stays the one the client uses for this server.
     /// </summary>
-    private (ServiceKind Kind, HostString Host)? FindService(Uri uri, StorageRequest request)
+    private (ServiceKind Kind, HostString Host, Mount? Mount)? FindService(Uri uri, StorageRequest request)
     {
         var host = request.Http.Request.Host;
         // The port the client uses can differ from the one the server listens on, for example with docker run -p.
@@ -164,16 +166,25 @@ public sealed class StorageDispatcher(
         // In the gateway every service has a name of its own, and all of them the same port.
         if (samePort && options.Gateway is { } gateway && gateway.Find(host.Host) is { Kind: SiteKind.Storage } &&
             gateway.Find(uri.Host) is { Kind: SiteKind.Storage } site)
-            return (site.Service, new HostString(uri.Authority));
+            return (site.Service, new HostString(uri.Authority), null);
         // localhost, 127.0.0.1 and [::1] name the same server, and clients mix them.
         var sameHost = uri.Host.Equals(host.Host, StringComparison.OrdinalIgnoreCase) ||
                        (uri.IsLoopback && Uri.TryCreate($"http://{host.Host}/", UriKind.Absolute, out var own) && own.IsLoopback);
         if (!sameHost)
             return null;
+        if (request.Mount is { } mount)
+        {
+            if (!samePort)
+                return null;
+            // A client that has only its own service at the root means that one. For all others the root has blobs.
+            var target = Hosting.PathRouting.FindService(uri.PathAndQuery, "", account.Name, mount.Prefix.Length == 0 ? request.Service : ServiceKind.Blob);
+            return (target.Service, host, target.Mount);
+        }
+
         if (samePort)
-            return (request.Service, host);
+            return (request.Service, host, null);
         return options.Ports.TryGetValue(uri.Port, out var kind)
-            ? (kind, kind == request.Service ? host : new HostString(host.Host, uri.Port))
+            ? (kind, kind == request.Service ? host : new HostString(host.Host, uri.Port), null)
             : null;
     }
 

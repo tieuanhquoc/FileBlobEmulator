@@ -50,7 +50,7 @@ export function SasDialog({ container, blob, onClose }: { container: string; blo
         // Azure wants the letters in this order, whatever was ticked first.
         const letters = permissions.map(({ letter }) => letter).filter((letter) => chosen.includes(letter));
         const path = await createSas({ container, blob, permissions: letters.join(""), hours });
-        setLink(linkAt(address, session.account, path));
+        setLink(linkAt(address, session, path));
         return "keep open" as const;
     };
 
@@ -59,7 +59,7 @@ export function SasDialog({ container, blob, onClose }: { container: string; blo
             title="Create SAS link"
             text={`Anyone with the link can use ${blob ?? container} until it expires. It cannot be taken back, except with a new account key.`}
             submitLabel={link ? "Copy link and close" : "Create link"}
-            canSubmit={chosen !== "" && isAddress(address)}
+            canSubmit={chosen !== "" && isAddress(address, session)}
             onSubmit={submit}
             onClose={onClose}
         >
@@ -85,7 +85,7 @@ export function SasDialog({ container, blob, onClose }: { container: string; blo
                 label="Address of the Blob service, as others reach it"
                 value={address}
                 onChange={(text) => change(() => setAddress(text))}
-                isInvalid={!isAddress(address)}
+                isInvalid={!isAddress(address, session)}
             />
             {link && <TextArea size="sm" label="Link" isReadOnly value={link} rows={4} textAreaClassName="font-mono text-xs break-all" />}
         </FormDialog>

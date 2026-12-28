@@ -14,6 +14,8 @@ using Azure.Storage.Queues;
 using Azure.Storage.Sas;
 
 var connection = Environment.GetEnvironmentVariable("STORAGE_CONNECTION")!;
+// Behind a gateway that goes by the path, this SDK needs a connection string of its own for each of these services.
+string ConnectionOf(string service) => Environment.GetEnvironmentVariable($"STORAGE_{service}_CONNECTION") ?? connection;
 var id = Guid.NewGuid().ToString("N")[..8];
 
 void Check(string what, bool isRight)
@@ -45,7 +47,7 @@ Check("SAS link reads", await http.GetStringAsync(link) == "xin chào");
 Check("SAS link cannot delete", (await http.DeleteAsync(link)).StatusCode == HttpStatusCode.Forbidden);
 await container.DeleteAsync();
 
-var queue = new QueueClient(connection, "dotnet-" + id);
+var queue = new QueueClient(ConnectionOf("QUEUE"), "dotnet-" + id);
 await queue.CreateAsync();
 await queue.SendMessageAsync("tin nhắn <1>");
 var message = (await queue.ReceiveMessageAsync()).Value;
@@ -54,14 +56,14 @@ await queue.DeleteMessageAsync(message.MessageId, message.PopReceipt);
 Check("queue is empty", (await queue.GetPropertiesAsync()).Value.ApproximateMessagesCount == 0);
 await queue.DeleteAsync();
 
-var table = new TableClient(connection, "dotnet" + id);
+var table = new TableClient(ConnectionOf("TABLE"), "dotnet" + id);
 await table.CreateAsync();
 await table.UpsertEntityAsync(new TableEntity("VN", "it's 1") { ["Total"] = 3.0, ["Big"] = 9007199254740993L, ["Paid"] = true });
 var found = await table.QueryAsync<TableEntity>("PartitionKey eq 'VN' and Big gt 9007199254740992L").ToListAsync();
 Check("table query and types", found is [{ } entity] && entity["Total"] is 3.0 && entity["Big"] is 9007199254740993L && entity["Paid"] is true);
 await table.DeleteAsync();
 
-var share = new ShareClient(connection, "dotnet-" + id);
+var share = new ShareClient(ConnectionOf("FILE"), "dotnet-" + id);
 await share.CreateAsync();
 var directory = share.GetDirectoryClient("thư mục");
 await directory.CreateAsync();

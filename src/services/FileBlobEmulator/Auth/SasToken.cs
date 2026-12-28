@@ -15,11 +15,11 @@ internal static class SasToken
     public static bool IsAccountSas(StorageRequest request) => request.HasQuery("ss") || request.HasQuery("srt");
     public static bool IsUserDelegation(StorageRequest request) => request.HasQuery("skoid");
 
-    public static string AccountText(StorageRequest request)
+    public static string AccountText(StorageRequest request, string account)
     {
         var fields = new List<string?>
         {
-            request.Account, request.Query("sp"), request.Query("ss"), request.Query("srt"), request.Query("st"),
+            account, request.Query("sp"), request.Query("ss"), request.Query("srt"), request.Query("st"),
             request.Query("se"), request.Query("sip"), request.Query("spr"), request.Query("sv")
         };
         if (AtLeast(request, "2020-12-06"))
@@ -28,21 +28,21 @@ internal static class SasToken
         return Join(fields);
     }
 
-    public static string ServiceText(StorageRequest request) => request.Service switch
+    public static string ServiceText(StorageRequest request, string account) => request.Service switch
     {
-        ServiceKind.Blob => BlobText(request),
-        ServiceKind.Queue => Join([.. CommonFields(request, $"/queue/{request.Account}/{request.Resource}")]),
+        ServiceKind.Blob => BlobText(request, account),
+        ServiceKind.Queue => Join([.. CommonFields(request, $"/queue/{account}/{request.Resource}")]),
         ServiceKind.Table => Join([
-            .. CommonFields(request, $"/table/{request.Account}/{request.Query("tn")?.ToLowerInvariant()}"),
+            .. CommonFields(request, $"/table/{account}/{request.Query("tn")?.ToLowerInvariant()}"),
             request.Query("spk"), request.Query("srk"), request.Query("epk"), request.Query("erk")
         ]),
-        ServiceKind.File => Join([.. CommonFields(request, FileResource(request)), .. ResponseHeaders(request)]),
+        ServiceKind.File => Join([.. CommonFields(request, FileResource(request, account)), .. ResponseHeaders(request)]),
         _ => throw new InvalidOperationException($"No SAS layout for {request.Service}.")
     };
 
     // sr=s covers the whole share, sr=f a single file.
-    private static string FileResource(StorageRequest request) =>
-        $"/file/{request.Account}/{request.Resource}{(string.Equals(request.Query("sr"), "s", StringComparison.Ordinal) ? "" : "/" + request.Item)}";
+    private static string FileResource(StorageRequest request, string account) =>
+        $"/file/{account}/{request.Resource}{(string.Equals(request.Query("sr"), "s", StringComparison.Ordinal) ? "" : "/" + request.Item)}";
 
     public static string ServiceLetter(ServiceKind service) => service switch
     {
@@ -74,11 +74,11 @@ internal static class SasToken
     public static bool SignsResponseHeaders(StorageRequest request) => IsPresent(request) && !IsAccountSas(request);
 
     /// <summary>What a user delegation key signs, or null when the service has no such tokens.</summary>
-    public static string? UserDelegationText(StorageRequest request) => request.Service switch
+    public static string? UserDelegationText(StorageRequest request, string account) => request.Service switch
     {
-        ServiceKind.Blob => BlobUserDelegationText(request),
-        ServiceKind.Queue => Join(DelegationFields(request, $"/queue/{request.Account}/{request.Resource}")),
-        ServiceKind.File => Join([.. DelegationFields(request, FileResource(request)), .. ResponseHeaders(request)]),
+        ServiceKind.Blob => BlobUserDelegationText(request, account),
+        ServiceKind.Queue => Join(DelegationFields(request, $"/queue/{account}/{request.Resource}")),
+        ServiceKind.File => Join([.. DelegationFields(request, FileResource(request, account)), .. ResponseHeaders(request)]),
         _ => null
     };
 
@@ -95,9 +95,9 @@ internal static class SasToken
         request.Query("sip"), request.Query("spr"), request.Query("sv")
     ];
 
-    private static string BlobUserDelegationText(StorageRequest request)
+    private static string BlobUserDelegationText(StorageRequest request, string account)
     {
-        var fields = new List<string?>(DelegationKeyFields(request, BlobResource(request)));
+        var fields = new List<string?>(DelegationKeyFields(request, BlobResource(request, account)));
         if (AtLeast(request, "2020-02-10"))
             fields.AddRange([request.Query("saoid"), request.Query("suoid"), request.Query("scid")]);
         if (AtLeast(request, "2025-07-05"))
@@ -124,9 +124,9 @@ internal static class SasToken
             : throw new StorageException(403, "AuthenticationFailed", $"The value '{text}' for '{name}' is not a valid date.");
     }
 
-    private static string BlobText(StorageRequest request)
+    private static string BlobText(StorageRequest request, string account)
     {
-        var fields = new List<string?>(CommonFields(request, BlobResource(request)));
+        var fields = new List<string?>(CommonFields(request, BlobResource(request, account)));
         if (SignsScope(request))
             fields.AddRange([request.Query("sr"), SignedSnapshot(request)]);
         if (AtLeast(request, "2020-12-06"))
@@ -141,7 +141,7 @@ internal static class SasToken
         request.Query("sip"), request.Query("spr"), request.Query("sv")
     ];
 
-    private static string BlobResource(StorageRequest request) => $"/blob/{request.Account}/{request.Resource}" + request.Query("sr") switch
+    private static string BlobResource(StorageRequest request, string account) => $"/blob/{account}/{request.Resource}" + request.Query("sr") switch
     {
         "c" => "",
         "d" => "/" + SignedDirectory(request),

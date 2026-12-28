@@ -12,8 +12,9 @@ public sealed class StorageRequest
     private const string SecondarySuffix = "-secondary";
     private static readonly string[] MomentParameters = ["snapshot", "versionid", "sharesnapshot"];
 
-    private StorageRequest(HttpContext http, ServiceKind service, string rawPath, string rawQuery)
+    private StorageRequest(HttpContext http, ServiceKind service, string rawPath, string rawQuery, Mount? mount = null)
     {
+        Mount = mount;
         Http = http;
         Service = service;
         RawPath = rawPath;
@@ -29,6 +30,12 @@ public sealed class StorageRequest
     public string RequestId { get; } = Guid.NewGuid().ToString();
     public DateTimeOffset Now { get; } = DateTimeOffset.UtcNow;
 
+    /// <summary>Set when the account is in neither the host name nor the path.</summary>
+    public Mount? Mount { get; }
+
+    /// <summary>The names under which a client may have signed for the account.</summary>
+    public IReadOnlyList<string> SigningNames => Mount is null ? [Account] : [Account, Mount.SigningName(Account, Service)];
+
     /// <summary>Encoded path exactly as sent, without the query.</summary>
     public string RawPath { get; }
 
@@ -38,7 +45,7 @@ public sealed class StorageRequest
     public string Account { get; private set; } = "";
     public bool IsSecondary { get; private set; }
 
-    /// <summary>True when the account is in the host name instead of the path.</summary>
+    /// <summary>True when the account is not in the path.</summary>
     public bool IsHostStyle { get; private set; }
 
     /// <summary>First path segment after the account: container, queue or table expression.</summary>
@@ -52,14 +59,14 @@ public sealed class StorageRequest
 
     /// <summary>Base URL of the account as the client sees it.</summary>
     public string Endpoint =>
-        $"{Http.Request.Scheme}://{Http.Request.Host}{(IsHostStyle ? "" : "/" + Account + (IsSecondary ? SecondarySuffix : ""))}";
+        $"{Http.Request.Scheme}://{Http.Request.Host}{(IsHostStyle ? Mount?.Prefix : "/" + Account + (IsSecondary ? SecondarySuffix : ""))}";
 
     /// <summary>
     /// The address of a copy source for everyone who can read the copy. The signature of a SAS must not be kept.
     /// </summary>
     public string UrlWithoutToken()
     {
-        var url = Endpoint + RawPath[(IsHostStyle ? 0 : RawPath.IndexOf('/', 1))..];
+        var url = $"{Http.Request.Scheme}://{Http.Request.Host}{RawPath}";
         foreach (var name in MomentParameters)
         {
             if (Query(name) is { } moment)
@@ -69,16 +76,21 @@ public sealed class StorageRequest
         return url;
     }
 
-    public static StorageRequest Parse(HttpContext http, ServiceKind service, string configuredAccount)
+    public static StorageRequest Parse(HttpContext http, ServiceKind service, string configuredAccount, Mount? mount = null)
     {
-        var target = http.Features.Get<IHttpRequestFeature>()!.RawTarget;
+        var (path, query) = SplitTarget(http.Features.Get<IHttpRequestFeature>()!.RawTarget);
+        var request = new StorageRequest(http, service, path, query, mount);
+        request.SplitPath(configuredAccount);
+        return request;
+    }
+
+    /// <summary>Path and query of a request line, which may also contain a whole URL.</summary>
+    public static (string Path, string Query) SplitTarget(string target)
+    {
         if (Uri.TryCreate(target, UriKind.Absolute, out var absolute) && !target.StartsWith('/'))
             target = absolute.PathAndQuery;
         var question = target.IndexOf('?', StringComparison.Ordinal);
-        var path = question < 0 ? target : target[..question];
-        var request = new StorageRequest(http, service, path, question < 0 ? "" : target[(question + 1)..]);
-        request.SplitPath(configuredAccount);
-        return request;
+        return question < 0 ? (target, "") : (target[..question], target[(question + 1)..]);
     }
 
     /// <summary>A request for one blob that does not come from a storage client. It has no query.</summary>
@@ -94,7 +106,7 @@ public sealed class StorageRequest
     /// <summary>The same request with the query of another one, for parts of a batch that share its token.</summary>
     public StorageRequest WithQueryOf(StorageRequest other)
     {
-        var copy = new StorageRequest(Http, Service, RawPath, string.Join('&', other.RawQuery.Select(pair => $"{pair.Name}={pair.Value}")));
+        var copy = new StorageRequest(Http, Service, RawPath, string.Join('&', other.RawQuery.Select(pair => $"{pair.Name}={pair.Value}")), Mount);
         (copy.Account, copy.IsSecondary, copy.IsHostStyle, copy.Resource, copy.Item) = (Account, IsSecondary, IsHostStyle, Resource, Item);
         return copy;
     }
@@ -175,9 +187,16 @@ public sealed class StorageRequest
         var rest = RawPath.TrimStart('/');
         var host = Http.Request.Host.Host;
         var label = host.Split('.')[0];
-        IsHostStyle = host.Contains('.', StringComparison.Ordinal) && IsAccountLabel(label, configuredAccount);
+        IsHostStyle = Mount is not null || (host.Contains('.', StringComparison.Ordinal) && IsAccountLabel(label, configuredAccount));
         string accountPart;
-        if (IsHostStyle)
+        if (Mount is not null)
+        {
+            // Only a part of a batch can lack the prefix. It is left without an account, which is refused.
+            var isInside = Mount.Contains(Mount.Prefix, RawPath);
+            accountPart = isInside ? configuredAccount : "";
+            rest = isInside ? RawPath[Mount.Prefix.Length..].TrimStart('/') : "";
+        }
+        else if (IsHostStyle)
         {
             // Clients write host names in lower case, whatever the account is called.
             accountPart = configuredAccount + label[configuredAccount.Length..];
@@ -211,7 +230,8 @@ public sealed class StorageRequest
         return slash < 0 ? (path, null) : (path[..slash], path[(slash + 1)..]);
     }
 
-    private static List<(string, string)> ParseQuery(string query)
+    /// <summary>Lower-case names with still encoded values.</summary>
+    public static IReadOnlyList<(string Name, string Value)> ParseQuery(string query)
     {
         var pairs = new List<(string, string)>();
         foreach (var part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))

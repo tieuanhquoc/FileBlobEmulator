@@ -7,6 +7,8 @@ import { defineConfig } from "vitest/config";
 const server = process.env["STORAGE_UI_SERVER"] ?? "http://localhost:10003";
 
 export default defineConfig({
+    // Relative, because the server delivers the page below a prefix in some setups. It completes the addresses in index.html.
+    base: "./",
     plugins: [react(), tailwindcss()],
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
     test: { include: ["tests/**/*.test.ts"] },

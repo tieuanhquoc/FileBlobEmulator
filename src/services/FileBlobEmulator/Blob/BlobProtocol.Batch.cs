@@ -32,7 +32,7 @@ public sealed partial class BlobProtocol
             foreach (var (name, value) in part.Headers)
                 http.Request.Headers.Append(name, value);
             http.Request.Host = request.Http.Request.Host;
-            await dispatcher.HandleAsync(http, Kind);
+            await dispatcher.HandleAsync(http, Kind, mount: request.Mount);
             BatchBody.AppendResponse(response, responseBoundary, part.ContentId, http);
         }
 
