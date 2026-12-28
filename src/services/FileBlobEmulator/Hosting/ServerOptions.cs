@@ -74,7 +74,7 @@ public sealed record ServerOptions(
             return new Site(SiteKind.Website);
         if (port != Gateway?.Port)
             return new Site(SiteKind.Storage, Ports[port]);
-        return Gateway.Find(http.Request.Host.Host) switch
+        return Gateway.Find(http.Request) switch
         {
             // What is turned off is not available here either.
             { Kind: SiteKind.Page } when UiPort is null => null,
@@ -95,12 +95,22 @@ public sealed record ServerOptions(
     {
         if (Value("GATEWAY_URL") is not { } text)
         {
-            return Value("GATEWAY_PORT") is null
+            var lonely = Value("GATEWAY_PORT") is not null ? "GATEWAY_PORT" : "GATEWAY_ROUTING";
+            return Value(lonely) is null
                 ? null
-                : throw new ConfigurationException("GATEWAY_PORT is set, but GATEWAY_URL is not. The gateway needs to know the name clients use.");
+                : throw new ConfigurationException($"{lonely} is set, but GATEWAY_URL is not. The gateway needs to know the name clients use.");
         }
 
-        // The names of the services are put in front of it, which an IP address does not allow.
+        var routing = Value("GATEWAY_ROUTING") ?? "host";
+        var goesByPath = routing.ToLowerInvariant() switch
+        {
+            "host" => false,
+            "path" => true,
+            _ => throw new ConfigurationException($"GATEWAY_ROUTING '{routing}' is not known. Use host or path.")
+        };
+
+        // The names of the services are put in front of it, which an IP address does not allow. By the path it would not do
+        // either, because SDKs expect the account in the path after an IP address.
         if (!Uri.TryCreate(text, UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https") ||
             address.HostNameType != UriHostNameType.Dns || address.PathAndQuery != "/" || address.Fragment.Length > 0 || address.UserInfo.Length > 0)
             throw new ConfigurationException($"GATEWAY_URL '{text}' is not a URL with a host name and nothing after it, like https://storage.example.com.");
@@ -108,7 +118,7 @@ public sealed record ServerOptions(
         var port = ParsePort(name, Value(name) ?? DefaultGatewayPort);
         return taken.Contains(port)
             ? throw new ConfigurationException($"Port {port} of {name} is already used for something else. Set {name} to another port.")
-            : new Gateway(port, address, account);
+            : new Gateway(port, address, account, goesByPath);
     }
 
     private static int ReadContainerRetention()

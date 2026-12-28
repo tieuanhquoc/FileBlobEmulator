@@ -37,6 +37,8 @@ az storage entity insert --table-name "cli$run" --entity PartitionKey=VN RowKey=
 check "table query" "$(az storage entity query --table-name "cli$run" --filter "PartitionKey eq 'VN' and Total gt 2.5" --query 'items[].Total' --output tsv)" "3.0"
 az storage table delete --name "cli$run" --output none
 
+# Behind a gateway that goes by the path, file shares have a connection string of their own.
+export AZURE_STORAGE_CONNECTION_STRING="${STORAGE_FILE_CONNECTION:-$STORAGE_CONNECTION}"
 az storage share create --name "cli-$run" --output none
 az storage directory create --share-name "cli-$run" --name "thư mục" --output none
 az storage file upload --share-name "cli-$run" --path "$name" --source "$file" --no-progress --output none
@@ -44,6 +46,8 @@ az storage file download --share-name "cli-$run" --path "$name" --dest "$file.sh
 check "file share content" "$(cat "$file.share")" "xin chào"
 check "file share list" "$(az storage file list --share-name "cli-$run" --path "thư mục" --query '[].name' --output tsv)" "${name#*/}"
 az storage share delete --name "cli-$run" --output none
+
+export AZURE_STORAGE_CONNECTION_STRING="$STORAGE_CONNECTION"
 
 # Data Lake is served by the port for blobs, and these commands take its address only as an option.
 lake() { env -u AZURE_STORAGE_CONNECTION_STRING az storage fs "$@" --account-name "$(part AccountName)" --account-key "$(part AccountKey)" --blob-endpoint "$(part BlobEndpoint | sed "s/[.]blob[.]/.dfs./")"; }

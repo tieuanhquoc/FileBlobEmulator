@@ -120,7 +120,7 @@ public sealed partial class TableProtocol
         http.Request.Headers.Remove("Authorization");
         http.Request.Host = outer.Http.Request.Host;
         http.Request.Body = new MemoryStream(part.Body);
-        var request = StorageRequest.Parse(http, Kind, account.Name);
+        var request = StorageRequest.Parse(http, Kind, account.Name, outer.Mount);
         return request.Account.Equals(outer.Account, StringComparison.Ordinal)
             ? request
             : throw BatchBody.Invalid("All parts of a batch must use the same account.");

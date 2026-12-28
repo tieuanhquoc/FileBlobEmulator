@@ -1,10 +1,11 @@
 import { type PeekedMessageItem, QueueClient, type QueueItem, QueueServiceClient } from "@azure/storage-queue";
+import { withBase } from "@/lib/base-path";
 import { type Page, pageSize, pipeline } from "./blobs";
 
 /** The most that the service shows at once. */
 export const maxPeek = 32;
 
-const serviceUrl = (account: string) => `${location.origin}/api/queue/${account}`;
+const serviceUrl = (account: string) => `${location.origin}${withBase("/api/queue")}/${account}`;
 const queue = (account: string, name: string) => new QueueClient(`${serviceUrl(account)}/${name}`, undefined, pipeline);
 
 export async function listQueues(account: string, prefix: string, next?: string, abortSignal?: AbortSignal): Promise<Page<QueueItem>> {

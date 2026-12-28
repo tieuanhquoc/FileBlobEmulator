@@ -52,7 +52,8 @@ for await (const entity of table.listEntities({ queryOptions: { filter: odata`Pa
 check("table query and types", found.length === 1 && found[0].Total === 3 && found[0].Big === 9007199254740993n && found[0].Paid === true);
 await table.deleteTable();
 
-const share = ShareServiceClient.fromConnectionString(connection).getShareClient(`node-${run}`);
+// Behind a gateway that goes by the path, file shares have a connection string of their own.
+const share = ShareServiceClient.fromConnectionString(process.env.STORAGE_FILE_CONNECTION ?? connection).getShareClient(`node-${run}`);
 await share.create();
 const { directoryClient } = await share.createDirectory("thư mục");
 const file = directoryClient.getFileClient("Hóa đơn #1 100%.txt");

@@ -29,7 +29,7 @@ One port serves everything, and the host name selects the service, as in Azure. 
 DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=http://<name>.blob.core.storage.localhost:10006;QueueEndpoint=http://<name>.queue.core.storage.localhost:10006;TableEndpoint=http://<name>.table.core.storage.localhost:10006;FileEndpoint=http://<name>.file.core.storage.localhost:10006;
 ```
 
-This connection string works in all Azure SDKs and the Azure CLI. The *Connection* page of the web page shows it ready to copy, without the key and the file shares. The address for Data Lake is `http://<name>.dfs.core.storage.localhost:10006`.
+This connection string works in all Azure SDKs and the Azure CLI. The *Connection* page of the web page shows it ready to copy, without the key. The address for Data Lake is `http://<name>.dfs.core.storage.localhost:10006`.
 
 Names that end in `.localhost` lead to your own computer in every browser, on macOS and on most Linux systems. Where an application does not find them, for example on Windows or in another container, use the ports below.
 
@@ -81,6 +81,7 @@ Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gat
 | `WEB_PORT` | Port of the [static website](https://github.com/tieuanhquoc/FileBlobEmulator#static-website), `off` turns it off | `10005` |
 | `GATEWAY_URL` | Address under which one port serves everything, see [One Domain](https://github.com/tieuanhquoc/FileBlobEmulator#one-domain-for-everything) | none, the gateway is off |
 | `GATEWAY_PORT` | Port of the gateway, needs `GATEWAY_URL` | `10006` |
+| `GATEWAY_ROUTING` | `host` tells the services apart by the host name, `path` by the path, so that [a single name](https://github.com/tieuanhquoc/FileBlobEmulator#with-a-single-name) is enough | `host` |
 | `ENTRA_TOKENS` | `false` refuses Entra ID tokens on all ports | `true`, with `GATEWAY_URL` `false` |
 | `BLOB_VERSIONING` | `true` keeps the old version of every blob that is changed or deleted | `false` |
 | `CONTAINER_RETENTION_DAYS` | Days during which a deleted container can be restored, up to 365 | `0` |
@@ -108,7 +109,12 @@ Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_A
 
 ## One Domain for Everything
 
-With `GATEWAY_URL=https://storage.example.com`, port 10006 serves everything, and the host name decides instead of the port. A proxy or tunnel with the certificate only needs this one port. Clients connect with `EndpointSuffix=core.storage.example.com`, and `storage.example.com` shows the web page. The [README on GitHub](https://github.com/tieuanhquoc/FileBlobEmulator#one-domain-for-everything) lists the names, has an example for nginx and tells what a proxy must not change. Use an account key of your own, the one from the quick start is public.
+With `GATEWAY_URL=https://storage.example.com`, port 10006 serves everything. A proxy or tunnel with the certificate only needs this one port, and `storage.example.com` shows the web page.
+
+- **By host name**, the default: every service has a name such as `<account>.blob.core.storage.example.com`. Clients connect with `EndpointSuffix=core.storage.example.com`.
+- **By path**, with `GATEWAY_ROUTING=path`: `storage.example.com` is the only name. Blobs are at the root, queues at `/_queue`, tables at `/_table`. The *Connection* page shows the connection strings, with one of their own for file shares and for .NET.
+
+The [README on GitHub](https://github.com/tieuanhquoc/FileBlobEmulator#one-domain-for-everything) has the details, examples for Caddy and nginx, and tells what a proxy must not change. Use an account key of your own, the one from the quick start is public.
 
 ## What Is Supported
 

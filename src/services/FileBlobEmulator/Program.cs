@@ -93,7 +93,7 @@ static WebApplication Build(string[] args, ServerOptions options, StorageEngine 
         app.Use((http, next) =>
         {
             if (http.Connection.LocalPort == gateway.Port)
-                gateway.RestoreScheme(http.Request);
+                gateway.RestoreAddress(http.Request);
             return next(http);
         });
     }
@@ -107,20 +107,27 @@ static WebApplication Build(string[] args, ServerOptions options, StorageEngine 
         if (options.FindSite(http) is not { } site)
         {
             http.Response.StatusCode = StatusCodes.Status404NotFound;
-            await http.Response.WriteAsync("The gateway does not know this host name. A proxy in front of it has to pass on the Host header unchanged.\n",
+            await http.Response.WriteAsync(options.Gateway is { GoesByPath: true }
+                ? "The web page is turned off.\n"
+                : "The gateway does not know this host name. A proxy in front of it has to pass on the Host header unchanged.\n",
                 http.RequestAborted);
             return;
         }
 
-        await http.RequestServices.GetRequiredService<StorageDispatcher>().HandleAsync(http, site.Service);
+        if (site.Mount is not null)
+            PathRouting.Isolate(http.Response);
+        await http.RequestServices.GetRequiredService<StorageDispatcher>().HandleAsync(http, site.Service, mount: site.Mount);
     });
     return app;
 }
 
 static bool IsHealthCheck(HttpContext http, ServerOptions options)
 {
-    if (!HttpMethods.IsGet(http.Request.Method) || !http.Request.Path.Equals("/health", StringComparison.Ordinal))
+    var byPath = options.Gateway is { GoesByPath: true } gateway && http.Connection.LocalPort == gateway.Port;
+    if (!HttpMethods.IsGet(http.Request.Method) || !http.Request.Path.Equals(byPath ? PathRouting.HealthPath : "/health", StringComparison.Ordinal))
         return false;
+    if (byPath)
+        return true;
     // Where the account is in the path, it cannot collide, because a request for an account alone is never a plain GET.
     // In the gateway the same path is a blob or a file of the website. The other names are left for the check of a proxy.
     return http.Connection.LocalPort == options.Gateway?.Port

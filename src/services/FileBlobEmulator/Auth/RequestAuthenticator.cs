@@ -78,15 +78,15 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
         if (operation.BearerOnly)
             throw new StorageException(403, "AuthenticationFailed", "Only authentication scheme Bearer is supported for this operation.");
         var colon = value.IndexOf(':', StringComparison.Ordinal);
-        if (colon < 0 || !SharedKey.Matches(account.Name, value[..colon]) ||
-            !SharedKey.IsValid(request, scheme, value[(colon + 1)..], account.Keys))
+        if (colon < 0 || request.SigningNames.FirstOrDefault(known => SharedKey.Matches(known, value[..colon])) is not { } name ||
+            !SharedKey.IsValid(request, scheme, name, value[(colon + 1)..], account.Keys))
             throw SignatureMismatch();
         return new Grant(HasAccountKey: true);
     }
 
     private Grant FromAccountSas(StorageRequest request, Operation operation)
     {
-        CheckSignature(request, SasToken.AccountText(request), account.Keys);
+        CheckSignature(request, name => SasToken.AccountText(request, name), account.Keys);
         CheckWindow(request, request.Query("st"), request.Query("se") ?? throw SignatureMismatch());
         if (request.Query("ss")?.Contains(SasToken.ServiceLetter(request.Service), StringComparison.Ordinal) != true)
             throw new StorageException(403, "AuthorizationServiceMismatch", "This request is not authorized to perform this operation using this service.");
@@ -114,17 +114,17 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
 
         if (SasToken.IsUserDelegation(request))
         {
-            if (SasToken.UserDelegationText(request) is not { } text || request.Query("si") is not null ||
+            if (SasToken.UserDelegationText(request, request.Account) is null || request.Query("si") is not null ||
                 !string.Equals(request.Query("sks"), SasToken.ServiceLetter(request.Service), StringComparison.Ordinal))
                 throw SignatureMismatch();
             CheckWindow(request, request.Query("skt"), request.Query("ske") ?? throw SignatureMismatch());
             var keys = account.Keys.Select(key => SasToken.DelegationKey(key, request.Query("skoid"), request.Query("sktid"),
                 request.Query("skt"), request.Query("ske"), request.Query("sks"), request.Query("skv"))).ToList();
-            CheckSignature(request, text, keys);
+            CheckSignature(request, name => SasToken.UserDelegationText(request, name)!, keys);
         }
         else
         {
-            CheckSignature(request, SasToken.ServiceText(request), account.Keys);
+            CheckSignature(request, name => SasToken.ServiceText(request, name), account.Keys);
         }
 
         var (start, expiry, permission) = (request.Query("st"), request.Query("se"), request.Query("sp"));
@@ -193,10 +193,13 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
         };
     }
 
-    private static void CheckSignature(StorageRequest request, string text, IEnumerable<byte[]> keys)
+    /// <param name="request">The request with the token.</param>
+    /// <param name="textFor">What was signed, for a name of the account. A token does not say which name it was made with.</param>
+    /// <param name="keys">Every key that is valid.</param>
+    private static void CheckSignature(StorageRequest request, Func<string, string> textFor, IReadOnlyList<byte[]> keys)
     {
         var signature = request.Query("sig") ?? "";
-        if (!keys.Any(key => SharedKey.Matches(SharedKey.Sign(key, text), signature)))
+        if (!request.SigningNames.Select(textFor).Any(text => keys.Any(key => SharedKey.Matches(SharedKey.Sign(key, text), signature))))
             throw SignatureMismatch();
         if (string.Equals(request.Query("spr"), "https", StringComparison.OrdinalIgnoreCase) && !request.Http.Request.IsHttps)
             throw new StorageException(403, "AuthorizationProtocolMismatch", "This request is not authorized to perform this operation using this protocol.");

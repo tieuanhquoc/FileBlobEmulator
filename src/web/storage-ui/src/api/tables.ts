@@ -1,10 +1,11 @@
+import { withBase } from "@/lib/base-path";
 import { pageSize as defaultPageSize, type Page } from "./blobs";
 import { type Entity, parseKeepingNumbers, toEntity, toJson } from "./entity";
 import { request, RequestError } from "./problem";
 
 const entityPageSize = 100;
 
-const serviceUrl = (account: string) => `/api/table/${account}`;
+const serviceUrl = (account: string) => `${withBase("/api/table")}/${account}`;
 const quote = (text: string) => encodeURIComponent(`'${text.replaceAll("'", "''")}'`);
 const entityUrl = (account: string, table: string, { partitionKey, rowKey }: Pick<Entity, "partitionKey" | "rowKey">) =>
     `${serviceUrl(account)}/${table}(PartitionKey=${quote(partitionKey)},RowKey=${quote(rowKey)})`;

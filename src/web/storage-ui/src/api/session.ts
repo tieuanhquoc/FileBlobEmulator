@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import { request, RequestError } from "./problem";
 
 export interface Session {
@@ -7,16 +8,18 @@ export interface Session {
     /** The database of the server, for example SQLite. */
     metadata: string;
     /** Ports inside the machine or container of the server. They can be published under other numbers. */
-    ports: { blob: number | null; queue: number | null; table: number | null };
+    ports: { blob: number | null; queue: number | null; table: number | null; file: number | null };
     /** Where clients find the services, when this page came through the gateway. */
-    addresses: { blob: string; queue: string; table: string } | null;
+    addresses: { blob: string; queue: string; table: string; file: string } | null;
+    /** The gateway has a single host name. Its addresses are complete, the account does not come after them. */
+    goesByPath: boolean;
 }
 
 type Answer = ({ signedIn: true } & Session) | { signedIn: false };
 
 /** A request to the server's own routes. Their errors have a text for people and no code. */
 export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const response = await request(path, {
+    const response = await request(withBase(path), {
         method,
         headers: body === undefined ? {} : { "Content-Type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),

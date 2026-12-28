@@ -61,7 +61,8 @@ found = list(table.query_entities("PartitionKey eq 'VN' and Big gt 9007199254740
 check("table query and types", len(found) == 1 and isinstance(found[0]["Total"], float) and found[0]["Big"].value == big and found[0]["Paid"] is True)
 tables.delete_table(f"python{run}")
 
-share = ShareClient.from_connection_string(connection, f"python-{run}")
+# Behind a gateway that goes by the path, file shares have a connection string of their own.
+share = ShareClient.from_connection_string(os.environ.get("STORAGE_FILE_CONNECTION", connection), f"python-{run}")
 share.create_share()
 directory = share.create_directory("thư mục")
 file = directory.upload_file("Hóa đơn #1 100%.txt", large, max_concurrency=4)
@@ -72,7 +73,9 @@ share.delete_share()
 
 # A connection string without an address for Data Lake would lead to Azure. It is served by the port for blobs.
 # In a name like those of Azure, this SDK finds the account only behind the host of Data Lake.
-lakes = DataLakeServiceClient(service.url.replace(".blob.", ".dfs."), credential=service.credential.account_key)
+# Where it is in neither the name nor the path, only the credential can say it.
+lakes = DataLakeServiceClient(
+    service.url.replace(".blob.", ".dfs."), credential={"account_name": service.credential.account_name, "account_key": service.credential.account_key})
 lake = lakes.create_file_system(f"python-lake-{run}")
 lake.get_file_client("thư mục/Hóa đơn #1 100%.txt").upload_data(large, overwrite=True, chunk_size=4 << 20)
 lake.get_directory_client("thư mục").rename_directory(f"{lake.file_system_name}/moved")
