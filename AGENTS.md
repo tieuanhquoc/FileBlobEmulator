@@ -43,6 +43,7 @@ The server is `src/services/FileBlobEmulator`. Every request takes the same way:
 | Azure SDKs of four languages and the Azure CLI against a running server | `tests/clients/` |
 | Local run profile (ports, dev account) | `src/services/FileBlobEmulator/Properties/launchSettings.json` |
 | Published image, Docker Hub page, example with S3 and PostgreSQL | `Dockerfile`, `DOCKER_HUB_README.md`, `compose.sample.yml` |
+| Building, trying and publishing the image | `.github/workflows/image.yml`, `.github/scripts/try-image.sh` |
 | SDK version, analyzers, rule severities | `global.json`, `Directory.Build.props`, `.editorconfig` |
 | APIs that are banned because they can lose stored data | `BannedSymbols.txt` |
 
@@ -102,6 +103,7 @@ CI runs CodeQL, a build where every warning is an error, the tests of the web pa
 - Drivers and SDKs throw types they do not document. Around code that only calls them, catch everything instead of a list of types. An exception that leaves the writer or a reader thread ends the server. `Db.IsConnectionFailure` is the one place that tells a broken connection from a refused statement.
 - Work that can take longer than a few seconds before the writer thread runs, such as an upgrade, belongs in `WriterLease.HoldDuring`. Otherwise a second server takes this one for dead and takes over.
 - macOS resets connections when more than 128 wait on one port, also for Docker ports. Test clients share a transport with a limit, see `ClientDefaults`.
+- The repository allows only actions of GitHub in workflows. Use the commands of the runner instead of others.
 - There are two Dockerfiles. The one in the repo root is published, the one next to the project is the IDE template.
 - The server serves the copy of the web page in its output folder. After a change run `pnpm build`, then `dotnet build`, or use `pnpm dev`. `test:e2e` needs both builds too.
 - `components/`, `hooks/`, `styles/` and `utils/` of the web page are copied from Untitled UI. Note changes in `src/web/storage-ui/src/components/README.md`, and never copy from its PRO version.

@@ -16,7 +16,7 @@ docker run -d --name storage \
   -e BLOB_ACCOUNT_NAME=devstoreaccount1 \
   -e BLOB_ACCOUNT_KEY=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw== \
   -v storage-data:/app/blob-data \
-  tieuanhquoc/fileblobemulator:latest
+  ghcr.io/tieuanhquoc/fileblobemulator:latest
 ```
 
 One port serves everything, and the host name selects the service, as in Azure. <http://storage.localhost:10006> shows the web page.
@@ -170,14 +170,14 @@ BLOB_ACCOUNT_KEY=<account key>
 
 ```bash
 docker run --rm --volumes-from storage --env-file storage.env -v /path/on/another/disk:/backup \
-  tieuanhquoc/fileblobemulator:latest backup /backup
+  ghcr.io/tieuanhquoc/fileblobemulator:latest backup /backup
 ```
 
 To restore, stop the server and fill an empty volume, then start the server on that one:
 
 ```bash
 docker run --rm --env-file storage.env -v storage-restored:/app/blob-data -v /path/on/another/disk:/backup \
-  tieuanhquoc/fileblobemulator:latest restore /backup
+  ghcr.io/tieuanhquoc/fileblobemulator:latest restore /backup
 ```
 
 The restored store can be of another kind, for example S3 and PostgreSQL instead of a volume. The [README on GitHub](https://github.com/tieuanhquoc/FileBlobEmulator#backup-and-restore) has the details, and describes how to [migrate from Azure, Azurite or S3](https://github.com/tieuanhquoc/FileBlobEmulator#migrate-from-azure-azurite-or-s3).

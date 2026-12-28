@@ -27,7 +27,7 @@ docker run -d --name storage \
   -e BLOB_ACCOUNT_NAME=devstoreaccount1 \
   -e BLOB_ACCOUNT_KEY=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw== \
   -v storage-data:/app/blob-data \
-  tieuanhquoc/fileblobemulator:latest
+  ghcr.io/tieuanhquoc/fileblobemulator:latest
 ```
 
 One port serves everything, and the host name selects the service, as in Azure. <http://storage.localhost:10006> shows the web page.
@@ -421,14 +421,14 @@ BLOB_ACCOUNT_KEY=<account key>
 
 ```bash
 docker run --rm --volumes-from storage --env-file storage.env -v /path/on/another/disk:/backup \
-  tieuanhquoc/fileblobemulator:latest backup /backup
+  ghcr.io/tieuanhquoc/fileblobemulator:latest backup /backup
 ```
 
 To restore, stop the server and fill an empty volume, then start the server on that one:
 
 ```bash
 docker run --rm --env-file storage.env -v storage-restored:/app/blob-data -v /path/on/another/disk:/backup \
-  tieuanhquoc/fileblobemulator:latest restore /backup
+  ghcr.io/tieuanhquoc/fileblobemulator:latest restore /backup
 ```
 
 From source, it is `dotnet run --project src/services/FileBlobEmulator -- backup <directory>`.
@@ -534,6 +534,17 @@ The web page is in `src/web/storage-ui` (React, components of [Untitled UI](http
 Every build runs the .NET, Meziantou and banned-API analyzers. Packages are set in `Directory.Build.props`, severities in `.editorconfig`, and APIs that can lose stored data in `BannedSymbols.txt`.
 
 Logs go to the console and to `logs/blobserver-<date>.log` as JSON. Files are kept for 14 days.
+
+### Publishing the Image
+
+Every pull request builds the image for amd64 and arm64 and tries it, without publishing it. A tag on `master` publishes it to `ghcr.io/tieuanhquoc/fileblobemulator`:
+
+```bash
+git tag v1.2.3 origin/master
+git push origin v1.2.3
+```
+
+This makes the image tags `1.2.3` and `latest`. A version with a suffix, such as `v1.2.3-rc.1`, leaves `latest` as it is. Every version also has a tag for each processor, such as `1.2.3-amd64`.
 
 ## License
 
