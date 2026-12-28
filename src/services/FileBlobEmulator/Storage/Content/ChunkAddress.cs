@@ -27,4 +27,5 @@ public sealed record ChunkAddress(string Id, long? Place, string? Key)
 /// <param name="Root">Name of the container or share.</param>
 /// <param name="Path">Name of the blob, or path of the file.</param>
 /// <param name="IsWhole">All of the blob, and not a block, a page or another piece of it.</param>
-public sealed record ContentOwner(bool IsShare, string Root, string Path, bool IsWhole);
+/// <param name="IsFolder">The path is a directory, and the content only makes it visible, see <see cref="ChunkStore.ShowsNames"/>.</param>
+public sealed record ContentOwner(bool IsShare, string Root, string Path, bool IsWhole, bool IsFolder = false);

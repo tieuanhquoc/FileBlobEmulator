@@ -58,7 +58,7 @@ File shares, another account and the SDK for Go need the addresses of the table 
 
 ![Blobs of a container with the preview of a JSON file](https://raw.githubusercontent.com/tieuanhquoc/FileBlobEmulator/master/docs/images/web-page-blobs.png)
 
-Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, blobs, queues and tables: upload and download, metadata, tags, snapshots, SAS links, messages and entities with their types.
+Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, folders, blobs, queues and tables: upload and download, renaming and moving, also to another container, metadata, tags, snapshots, SAS links, messages and entities with their types.
 
 - The key is checked by the server and is not kept in the browser. Signing in ends when the server restarts, or after 12 hours without use.
 - The page has the rights of the account key. Publish the port only where you would also give out the key, and use HTTPS when others can listen.
@@ -149,7 +149,7 @@ Tried on 2026-12-25 against the Docker image with content on disk and SQLite, us
 
 Mount a volume at `/app/blob-data`. Without one, the data is gone when the container is removed. Use one container per volume.
 
-With `CONTENT_STORE=s3` and a database server the container keeps nothing itself and needs no volume. The bucket shows the same containers and folders as the store, for example `emulator/invoices/2026/january.pdf~<id>`. Files that were uploaded in parts are several objects in a folder `~parts`.
+With `CONTENT_STORE=s3` and a database server the container keeps nothing itself and needs no volume. The bucket shows the same containers and folders as the store, for example `emulator/invoices/2026/january.pdf~<id>`. Files that were uploaded in parts are several objects in a folder `~parts`. A folder that is created in the web page appears in the bucket at once.
 
 To keep a container in a bucket of its own, type the name of an existing bucket when you create the container in the web page, or later in its *Details*. Only new files go there.
 
@@ -186,7 +186,22 @@ docker run --rm --env-file storage.env -v storage-restored:/app/blob-data -v /pa
   ghcr.io/tieuanhquoc/fileblobemulator:latest restore /backup
 ```
 
-The restored store can be of another kind, for example S3 and PostgreSQL instead of a volume. The [README on GitHub](https://github.com/tieuanhquoc/FileBlobEmulator#backup-and-restore) has the details, and describes how to [migrate from Azure, Azurite or S3](https://github.com/tieuanhquoc/FileBlobEmulator#migrate-from-azure-azurite-or-s3).
+The restored store can be of another kind, for example S3 and PostgreSQL instead of a volume. The [README on GitHub](https://github.com/tieuanhquoc/FileBlobEmulator#backup-and-restore) has the details.
+
+## Migrate from Azure, Azurite or S3
+
+The image has a tool that copies a storage account or S3 buckets to a running FileBlobEmulator. The source is only read.
+
+```bash
+export MIGRATION_SOURCE="<connection string, URL with a SAS, or s3://bucket>"
+export MIGRATION_TARGET="<connection string of FileBlobEmulator>"
+docker run --rm -e MIGRATION_SOURCE -e MIGRATION_TARGET -v "$PWD":/work -w /work \
+  --entrypoint migrate ghcr.io/tieuanhquoc/fileblobemulator:latest --dry-run
+docker run --rm -e MIGRATION_SOURCE -e MIGRATION_TARGET -v "$PWD":/work -w /work \
+  --entrypoint migrate ghcr.io/tieuanhquoc/fileblobemulator:latest
+```
+
+The first command only counts and names what cannot be copied. In a container, `localhost` is the container itself, so both connection strings need addresses that can be reached from there. For the target, use the addresses of the services with their own ports, such as `http://<host>:10000/<account>`, and not the gateway with `GATEWAY_ROUTING=path`: the tool was not tried through it. Run the second one again to copy what has changed since. The [README on GitHub](https://github.com/tieuanhquoc/FileBlobEmulator#migrate-from-azure-azurite-or-s3) lists what is copied and what is not.
 
 ## Upgrading from Earlier Versions
 

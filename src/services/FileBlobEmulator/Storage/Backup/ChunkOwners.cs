@@ -33,7 +33,8 @@ internal static class ChunkOwners
         {
             var (blob, chunk) = (blobs[row[0].GetInt64()], row[3].GetString()!);
             var isWhole = row[1].GetInt64() == 0 && row[4].GetInt64() == 0 && row[2].GetInt64() == blob.Length && lengths.GetValueOrDefault(chunk) == blob.Length;
-            owners.TryAdd(chunk, new ContentOwner(false, blob.Container, blob.Name, isWhole));
+            // Only the mark of a directory is referred to without a length.
+            owners.TryAdd(chunk, new ContentOwner(false, blob.Container, blob.Name, isWhole, IsFolder: row[2].GetInt64() == 0));
         }
 
         foreach (var row in Rows(snapshot, "blocks", "container_id", "blob_name", "chunk_id"))

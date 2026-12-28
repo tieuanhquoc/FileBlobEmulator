@@ -185,7 +185,9 @@ public sealed partial class BlobProtocol
         }
 
         var row = SaveNew(db, target, request, blob, []);
-        db.CopyExtents(from.Id, row.Id);
+        // Without content there is at most the mark of a directory, which belongs to the place where the directory is.
+        if (from.Length > 0)
+            db.CopyExtents(from.Id, row.Id);
         return row;
     }
 

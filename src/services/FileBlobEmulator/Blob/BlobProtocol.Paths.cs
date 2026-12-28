@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
+using FileBlobEmulator.Storage.Content;
 using FileBlobEmulator.Storage.Metadata;
 using static FileBlobEmulator.Http.LeaseProtocol;
 using static FileBlobEmulator.Http.ProtocolParts;
@@ -237,6 +238,11 @@ public sealed partial class BlobProtocol
 
     // ---- Creating ----
 
+    private static readonly NewChunk NoContent = new(null, 0, [], null);
+
+    // Not empty, because a chunk without content is not stored.
+    private static readonly byte[] FolderMarkText = [.. "This object shows a folder of FileBlobEmulator. Delete the folder there, not here.\n"u8];
+
     private async Task CreatePath(StorageRequest request, Grant grant)
     {
         RequireEmptyBody(request);
@@ -246,7 +252,8 @@ public sealed partial class BlobProtocol
         var metadata = directory ? WithDirectoryMark(MetadataOf(request)) : MetadataOf(request);
         var expires = Array.Exists(ExpiryHeaders, name => request.Header(name) is not null) ? ExpiryOf(request, request.Now) : null;
         var retention = await RetentionAsync(request);
-        WriteCreated(request, await storage.Database.WriteAsync(db =>
+        var mark = directory ? await StoreFolderMarkAsync(request, path) : NoContent;
+        WriteCreated(request, await CommitAsync(mark, db =>
         {
             var container = db.GetContainer(request.Resource);
             var parent = CreateParents(db, request, grant, retention, container, path);
@@ -260,9 +267,25 @@ public sealed partial class BlobProtocol
             if (existing is { IsDirectory: true, Id: not 0 })
                 return ReplaceDirectory(db, request, grant, retention, container, existing, state, headers, metadata);
             var row = SaveNew(db, OpenForCreate(db, request, grant, retention, container, path), request,
-                new NewBlob(BlobTypes.Block, 0, headers, metadata, [], state), []);
+                // Of length 0, so that nothing takes the text of the mark for content.
+                new NewBlob(BlobTypes.Block, 0, headers, metadata, [], state), mark.Address is null ? [] : [new Extent(0, 0, mark.Address, 0, null)]);
             return expires is null ? row : db.SaveBlob(row with { Expires = expires });
         }));
+    }
+
+    /// <summary>
+    /// Makes a new directory visible to people who look into the bucket. The directory refers to it like a blob to its
+    /// content, so it is kept, backed up and deleted together with it. Nothing ever reads it.
+    /// </summary>
+    private async Task<NewChunk> StoreFolderMarkAsync(StorageRequest request, string path)
+    {
+        // Clients often create a directory only to be sure that it is there. One that is created meanwhile leaves the mark
+        // without a reference, and the commit releases it.
+        if (!storage.Chunks.ShowsNames || await storage.Database.ReadAsync(db => FindPath(db, db.GetContainer(request.Resource), path) is { Id: not 0 }))
+            return NoContent;
+        using var text = new MemoryStream(FolderMarkText, writable: false);
+        return await storage.Chunks.WriteAsync(
+            new ContentOwner(false, request.Resource!, path, IsWhole: false, IsFolder: true), text, FolderMarkText.Length, withCrc64: false, request.Http.RequestAborted);
     }
 
     /// <summary>Creating a directory that exists replaces its properties. What is in it stays.</summary>

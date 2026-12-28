@@ -19,6 +19,9 @@ export function lastPart(name: string): string {
     return name.slice(name.lastIndexOf("/", end - 1) + 1, end);
 }
 
+/** What a folder or blob can be called. Browsers and SDKs shorten addresses with "." and "..", so those could not be opened. */
+export const isPathPart = (name: string): boolean => /^[^/\p{Cc}]+$/u.test(name) && name !== "." && name !== "..";
+
 export interface Crumb {
     name: string;
     /** Prefix that opens this folder. */

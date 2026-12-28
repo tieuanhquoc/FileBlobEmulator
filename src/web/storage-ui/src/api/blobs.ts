@@ -88,6 +88,8 @@ export interface FolderEntry {
     kind: "folder";
     /** Complete name with the slash at the end. */
     name: string;
+    /** Somebody created it, so it stays when it is empty. Other folders are only a part of the names of blobs. */
+    isStored: boolean;
 }
 
 export interface BlobEntry {
@@ -114,7 +116,12 @@ const toEntry = ({ name, properties }: BlobItem): BlobEntry => ({
     isLeased: properties.leaseState === "leased",
 });
 
-/** One level of folders, the way people expect files. The service itself knows only names with slashes in them. */
+/** Folders that were created are empty blobs with this mark, here and in Azure. */
+const isFolderBlob = ({ metadata, properties }: BlobItem): boolean =>
+    properties.contentLength === 0 &&
+    Object.entries(metadata ?? {}).some(([name, value]) => name.toLowerCase() === "hdi_isfolder" && value.toLowerCase() === "true");
+
+/** One level of folders, the way people expect files. A folder can come twice, see `mergeFolders`. */
 export async function listEntries(
     account: string,
     containerName: string,
@@ -123,11 +130,12 @@ export async function listEntries(
     abortSignal?: AbortSignal,
 ): Promise<Page<Entry>> {
     const pages = container(account, containerName)
-        .listBlobsByHierarchy("/", { prefix, abortSignal })
+        .listBlobsByHierarchy("/", { prefix, includeMetadata: true, abortSignal })
         .byPage({ maxPageSize: pageSize, continuationToken: next });
     const { segment, continuationToken } = await firstPage(pages);
-    const folders = (segment.blobPrefixes ?? []).map(({ name }): FolderEntry => ({ kind: "folder", name }));
-    return { items: [...folders, ...segment.blobItems.map(toEntry)], next: continuationToken || undefined };
+    const folders = (segment.blobPrefixes ?? []).map(({ name }): FolderEntry => ({ kind: "folder", name, isStored: false }));
+    const items = segment.blobItems.map((item): Entry => (isFolderBlob(item) ? { kind: "folder", name: `${item.name}/`, isStored: true } : toEntry(item)));
+    return { items: [...folders, ...items], next: continuationToken || undefined };
 }
 
 export interface BlobDetails extends BlobEntry {
@@ -188,11 +196,46 @@ export async function deleteBlob(account: string, containerName: string, name: s
     await blobClient(account, containerName, name).delete({ deleteSnapshots: "include" });
 }
 
-/** Every blob in a folder and below it. */
-export async function listNames(account: string, containerName: string, prefix: string): Promise<string[]> {
-    const names: string[] = [];
-    for await (const { name } of container(account, containerName).listBlobsFlat({ prefix })) names.push(name);
-    return names;
+/** Creates an empty folder. The parts of its path that are missing are created with it. */
+export async function createFolder(account: string, containerName: string, path: string): Promise<void> {
+    const headers = { "x-ms-version": "2021-12-02", "If-None-Match": "*" };
+    const response = await request(`${blobUrl(account, containerName, path)}?resource=directory`, { method: "PUT", headers });
+    if (!response.ok) throw new RequestError("The folder was not created.", response.status, response.headers.get("x-ms-error-code") ?? undefined);
+}
+
+/** A folder in a container. The path ends with a slash, or is empty for the container itself. */
+export interface Place {
+    container: string;
+    path: string;
+}
+
+/** Renames a blob, or a folder with everything in it, also into another container. Nothing is replaced. */
+export async function moveEntry(account: string, containerName: string, entry: Entry, to: Place, newName: string): Promise<void> {
+    const name = entry.kind === "folder" ? entry.name.slice(0, -1) : entry.name;
+    const target = to.path + newName;
+    // The service leaves out slashes at the end, so it would move "a" instead of the folder "a/" with an empty name in it.
+    if ([name, target].some((path) => path.split("/").includes(""))) throw new RequestError("The path has an empty part.", 400, "InvalidResourceName");
+    // It would also take a blob with the name of the folder, and leave what is in the folder.
+    if (entry.kind === "folder" && !entry.isStored && (await blobClient(account, containerName, name).exists())) {
+        throw new RequestError("A blob has the same name as the folder.", 409, "PathConflict");
+    }
+    const headers = { "x-ms-version": "2021-12-02", "If-None-Match": "*", "x-ms-rename-source": `/${containerName}/${encodeURIComponent(name)}` };
+    const response = await request(blobUrl(account, to.container, target), { method: "PUT", headers });
+    if (!response.ok) throw new RequestError("It was not moved.", response.status, response.headers.get("x-ms-error-code") ?? undefined);
+}
+
+export interface StoredName {
+    name: string;
+    isFolder: boolean;
+}
+
+/** Everything in a folder and below it. */
+export async function listBelow(account: string, containerName: string, prefix: string): Promise<StoredName[]> {
+    const found: StoredName[] = [];
+    for await (const item of container(account, containerName).listBlobsFlat({ prefix, includeMetadata: true })) {
+        found.push({ name: item.name, isFolder: isFolderBlob(item) });
+    }
+    return found;
 }
 
 export async function takeSnapshot(account: string, containerName: string, name: string): Promise<void> {

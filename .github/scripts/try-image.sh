@@ -44,4 +44,11 @@ docker start "$name" > /dev/null
 wait_until_healthy
 [ "$(send GET /try/hello.txt text/plain '' '')" = hello ] || { echo "The blob is not there any more." >&2; exit 1; }
 curl -sS --fail "http://$(docker port "$name" 10003)/" | grep -q '<script' || { echo "The web page is missing." >&2; exit 1; }
+help="$(docker run --rm --entrypoint migrate "$1" --help || true)"
+[[ "$help" == *MIGRATION_SOURCE* ]] || { echo "The migration tool does not start." >&2; exit 1; }
+# In the network of the server, "127.0.0.1" is the server. The copy goes to the same store, under another name.
+connection="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=$key;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1"
+docker run --rm --network "container:$name" -w /tmp -e MIGRATION_SOURCE="$connection" -e MIGRATION_TARGET="$connection" \
+  --entrypoint migrate "$1" --include try --container copied
+[ "$(send GET /copied/hello.txt text/plain '' '')" = hello ] || { echo "The migration tool did not copy the blob." >&2; exit 1; }
 echo "The image works."

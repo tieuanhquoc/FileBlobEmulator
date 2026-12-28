@@ -5,14 +5,19 @@ using System.Xml;
 namespace FileBlobEmulator.Storage.Content;
 
 /// <summary>
-/// Keys of new objects: container/path~id for a whole blob, container/path~parts/id for a piece of one. The id makes a
-/// key unique, so nothing is ever written over another object, and the rest is only for people who look into the bucket.
-/// Nothing reads the name of a blob from it, so it may be shortened and cleaned.
+/// Keys of new objects: container/path~id for a whole blob, container/path~parts/id for a piece of one, and
+/// container/path/~id for a directory. The id makes a key unique, so nothing is ever written over another object, and
+/// the rest is only for people who look into the bucket. Nothing reads the name of a blob from it, so it may be
+/// shortened and cleaned.
 /// </summary>
 internal static class S3ObjectNames
 {
     private const string WholeMark = "~";
     private const string PartsMark = "~parts/";
+
+    // Inside the folder. An object with only the name of the folder could not have an id, and a folder that is deleted
+    // and created again would lose the new object together with the old one.
+    private const string FolderMark = "/~";
 
     // Not a valid name for a container, so the two never meet.
     private const string SharesFolder = "_shares/";
@@ -32,12 +37,14 @@ internal static class S3ObjectNames
     /// <summary>The key below the prefix of the store.</summary>
     public static string Create(string prefix, ContentOwner owner, string id)
     {
-        var mark = owner.IsWhole ? WholeMark : PartsMark;
+        var mark = owner.IsFolder ? FolderMark : owner.IsWhole ? WholeMark : PartsMark;
         var folder = (owner.IsShare ? SharesFolder : "") + Clean(owner.Root, MaxSegmentBytes) + "/";
         var room = MaxKeyBytes - Encoding.UTF8.GetByteCount(prefix) - Encoding.UTF8.GetByteCount(folder) - mark.Length - IdLength;
         var path = Shorten(string.Join('/', owner.Path.Split('/').Select(segment => Clean(segment, MaxSegmentBytes))), room);
-        // The mark becomes a part of the last segment. Which one that is, is only known after the path was shortened.
-        var added = owner.IsWhole ? mark.Length + IdLength : mark.Length - 1;
+        // What comes before the next slash becomes a part of the last segment. Which one that is, is only known after the
+        // path was shortened.
+        var slash = mark.IndexOf('/', StringComparison.Ordinal);
+        var added = slash < 0 ? mark.Length + IdLength : slash;
         var last = path.LastIndexOf('/') + 1;
         return folder + path[..last] + Shorten(path[last..], MaxSegmentBytes - added) + mark + id;
     }

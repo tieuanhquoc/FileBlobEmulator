@@ -22,7 +22,8 @@ ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY ["global.json", "Directory.Build.props", "BannedSymbols.txt", ".editorconfig", "./"]
 COPY ["src/services/FileBlobEmulator/FileBlobEmulator.csproj", "src/services/FileBlobEmulator/"]
-RUN dotnet restore "src/services/FileBlobEmulator/FileBlobEmulator.csproj"
+COPY ["src/tools/StorageMigrator/StorageMigrator.csproj", "src/tools/StorageMigrator/"]
+RUN dotnet restore "src/services/FileBlobEmulator/FileBlobEmulator.csproj" && dotnet restore "src/tools/StorageMigrator/StorageMigrator.csproj"
 COPY . .
 COPY --from=ui /ui/dist src/web/storage-ui/dist
 WORKDIR "/src/src/services/FileBlobEmulator"
@@ -30,11 +31,16 @@ RUN dotnet build "FileBlobEmulator.csproj" -c $BUILD_CONFIGURATION -o /app/build
 
 FROM build AS publish
 ARG BUILD_CONFIGURATION=Release
-RUN dotnet publish "FileBlobEmulator.csproj" -c $BUILD_CONFIGURATION -o /app/publish /p:UseAppHost=false
+RUN dotnet publish "FileBlobEmulator.csproj" -c $BUILD_CONFIGURATION -o /app/publish /p:UseAppHost=false && \
+    dotnet publish "/src/src/tools/StorageMigrator/StorageMigrator.csproj" -c $BUILD_CONFIGURATION -o /app/migrator /p:UseAppHost=false
 
 FROM base AS final
 WORKDIR /app
 COPY --from=publish /app/publish .
+
+# A program of its own, started with "docker run --entrypoint migrate". It has its own copies of the libraries.
+COPY --from=publish /app/migrator /opt/migrator
+RUN printf '#!/bin/sh\nexec dotnet /opt/migrator/StorageMigrator.dll "$@"\n' > /usr/local/bin/migrate && chmod +x /usr/local/bin/migrate
 
 # Create blob-data directory
 RUN mkdir -p /app/blob-data

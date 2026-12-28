@@ -38,7 +38,7 @@ The server is `src/services/FileBlobEmulator`. Every request takes the same way:
 | Port of the web page: signing in, SAS links, passing requests on to the services | `src/services/FileBlobEmulator/Ui/` |
 | Web page (React) | `src/web/storage-ui/src/`: `api/` requests, `lib/` logic, `ui/` shared parts, `screens/` |
 | Tests of the web page | `src/web/storage-ui/tests/`, in a browser `src/web/storage-ui/e2e/` |
-| Migration from Azure, Azurite and S3 | `src/tools/StorageMigrator/` |
+| Migration from Azure, Azurite and S3, in the image as the command `migrate` | `src/tools/StorageMigrator/` |
 | Tests against the real server process | `tests/FileBlobEmulator.Tests/` |
 | Azure SDKs of four languages and the Azure CLI against a running server | `tests/clients/` |
 | Local run profile (ports, dev account) | `src/services/FileBlobEmulator/Properties/launchSettings.json` |
@@ -99,6 +99,9 @@ CI runs CodeQL, a build where every warning is an error, the tests of the web pa
 - The function given to `WriteAsync` can run twice, because a rejected batch is repeated one change at a time. It must not have effects outside the database.
 - Do not rely on the number of changed rows that a driver reports for a batch, MySQL reports 0.
 - Content is found by its whole `ChunkAddress` (id, place, key), never by the id alone. The key of an object in S3 is stored and must not be computed again, the names are only for people.
+- An extent of length 0 is the mark that shows a created directory in S3. `Db.Extents` never returns it, so its text is not taken for content. Only rows with `State.Directory` may have one, because a file would get a second extent at offset 0.
+- The web page gets a created folder twice, as an empty blob `docs` with `hdi_isfolder` and as the prefix `docs/`, see `lib/folders.ts`. The server deletes it only when it is empty.
+- The web page renames and moves with `x-ms-rename-source` of Data Lake. That finds a blob before the folder of the same name, see `moveEntry` in `api/blobs.ts`.
 - A bucket or prefix that a store ever used has a row in `content_places`, and old content stays there. `S3_BUCKET` and the bucket of a container only decide where new content goes.
 - A new place is claimed with `store.id` before content goes there. A place whose content is needed and whose `store.id` is missing stops the start.
 - A status 404 of S3 does not mean that an object is missing. Use `S3Bucket.IsMissing`.

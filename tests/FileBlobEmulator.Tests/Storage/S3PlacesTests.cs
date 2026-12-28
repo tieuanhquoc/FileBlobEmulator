@@ -50,8 +50,7 @@ public sealed class S3PlacesTests
         await container.GetAppendBlobClient("log").AppendBlockAsync(Text("line"));
         await container.GetPageBlobClient("disk").CreateAsync(1024);
         await container.GetPageBlobClient("disk").UploadPagesAsync(new MemoryStream(new byte[512]), 512);
-        var file = new DataLakeServiceClient(new Uri($"http://127.0.0.1:{server.BlobPort}/{TestAccount.Name}"),
-            new Azure.Storage.StorageSharedKeyCredential(TestAccount.Name, TestAccount.Key)).GetFileSystemClient("invoices").GetFileClient("lake/file");
+        var file = Lake(server, "invoices").GetFileClient("lake/file");
         await file.UploadAsync(Text("lake"));
         var share = new ShareClient(server.ConnectionString, "team");
         await share.CreateAsync();
@@ -64,6 +63,87 @@ public sealed class S3PlacesTests
         Assert.Equal(
             Sorted("_shares/team/Ảnh/1.png~parts/", "invoices/big/video.mp4~parts/", "invoices/disk~parts/", "invoices/lake/file~parts/", "invoices/log~parts/"),
             await FoldersAsync(server));
+        await StoreCheck.IsConsistentAsync(server);
+    }
+
+    [Fact]
+    public async Task A_folder_that_is_created_can_be_seen_in_S3_until_it_is_deleted()
+    {
+        await using var server = await EmulatorProcess.StartAsync();
+        var container = await NewContainerAsync(server, "box");
+        var lake = Lake(server, "box");
+        var folder = lake.GetDirectoryClient("a/ngăn trống");
+        await folder.CreateAsync();
+        await folder.CreateAsync();
+        await folder.CreateIfNotExistsAsync();
+        await SeenAsync("box/a/ngăn trống/~");
+
+        // Refused before and after the object was written. Neither may leave one.
+        await container.GetBlobClient("file").UploadAsync(new MemoryStream());
+        await container.GetBlobClient("implied/file").UploadAsync(new MemoryStream());
+        var absent = new Azure.Storage.Files.DataLake.Models.DataLakePathCreateOptions
+        {
+            Conditions = new Azure.Storage.Files.DataLake.Models.DataLakeRequestConditions { IfNoneMatch = ETag.All }
+        };
+        await Expect.ErrorAsync(409, "PathAlreadyExists", () => lake.GetDirectoryClient("file").CreateAsync(absent));
+        await Expect.ErrorAsync(409, "PathAlreadyExists", () => lake.GetDirectoryClient("implied").CreateAsync(absent));
+        await SeenAsync("box/a/ngăn trống/~");
+
+        var blob = container.GetBlobClient("a/ngăn trống");
+        // The object of the first folder is still waiting to be deleted when the second one gets its own.
+        await blob.CreateSnapshotAsync();
+        await blob.SetMetadataAsync(new Dictionary<string, string> { ["k"] = "v" });
+        await blob.DeleteAsync(DeleteSnapshotsOption.IncludeSnapshots);
+        await folder.CreateAsync();
+        var (exitCode, output) = await server.VerifyAsync();
+        Assert.True(exitCode == 0, output);
+        await server.StopAsync();
+        await StoreCheck.IsConsistentAsync(server);
+        await SeenAsync("box/a/ngăn trống/~");
+
+        await server.StartAgainAsync();
+        await lake.GetDirectoryClient("a").DeleteAsync(recursive: true);
+        await server.StopAsync();
+        await StoreCheck.IsConsistentAsync(server);
+        await SeenAsync();
+
+        // Files on disk have no names, so there is nothing to see there and nothing is written.
+        async Task SeenAsync(params string[] keys)
+        {
+            if (TestContent.IsS3)
+                Assert.Equal(keys, await FoldersAsync(server));
+            else
+                Assert.Empty(await server.Content.IdsAsync());
+        }
+    }
+
+    [Fact]
+    public async Task What_the_object_of_a_folder_says_is_never_taken_for_content()
+    {
+        await using var server = await EmulatorProcess.StartAsync();
+        var container = await NewContainerAsync(server, "box");
+        var lake = Lake(server, "box");
+        await lake.GetDirectoryClient("folder").CreateAsync();
+        var blob = container.GetBlobClient("folder");
+        Assert.Empty((await blob.DownloadContentAsync()).Value.Content.ToArray());
+        var share = new ShareClient(server.ConnectionString, "team");
+        await share.CreateAsync();
+        var shared = share.GetRootDirectoryClient().GetFileClient("copy");
+        await shared.StartCopyAsync(blob.GenerateSasUri(Azure.Storage.Sas.BlobSasPermissions.Read, DateTimeOffset.UtcNow.AddHours(1)));
+        await shared.SetHttpHeadersAsync(new Azure.Storage.Files.Shares.Models.ShareFileSetHttpHeadersOptions { NewSize = 200 });
+        await using (var content = (await shared.DownloadAsync()).Value.Content)
+        {
+            using var copied = new MemoryStream();
+            await content.CopyToAsync(copied);
+            Assert.Equal(new byte[200], copied.ToArray());
+        }
+
+        var plain = new BlobCopyFromUriOptions { Metadata = new Dictionary<string, string> { ["k"] = "v" } };
+        await (await container.GetBlobClient("plain").StartCopyFromUriAsync(blob.Uri, plain)).WaitForCompletionAsync();
+        await lake.GetFileClient("plain").AppendAsync(Text("text"), 0);
+        await lake.GetFileClient("plain").FlushAsync(4);
+        Assert.Equal("text", (await container.GetBlobClient("plain").DownloadContentAsync()).Value.Content.ToString());
+        await server.StopAsync();
         await StoreCheck.IsConsistentAsync(server);
     }
 
@@ -316,6 +396,8 @@ public sealed class S3PlacesTests
         using (var page = await SignInAsync(server))
             await ChooseAsync(page, "box", Other);
         await container.GetBlobClient("elsewhere").UploadAsync(BinaryData.FromString("elsewhere"));
+        await Lake(server, "box").GetDirectoryClient("dir/empty").CreateAsync();
+        Assert.Equal(["box/dir/empty/~", "box/elsewhere~"], await FoldersAsync(server, Other));
         await container.GetAppendBlobClient("log").CreateAsync();
         await container.GetAppendBlobClient("log").AppendBlockAsync(Text("1"));
         await container.GetAppendBlobClient("log").AppendBlockAsync(Text("2"));
@@ -335,7 +417,7 @@ public sealed class S3PlacesTests
         (exitCode, output) = await restored.RunCommandAsync("restore", backup);
         Assert.True(exitCode == 0, output);
         Assert.Empty(await ((S3Content)restored.Content).KeysAsync(Other));
-        Assert.Equal(Sorted("_shares/team/a/b/f~parts/", "box/dir/whole~", "box/elsewhere~", "box/log~parts/", "box/log~parts/", "box/staged~parts/"),
+        Assert.Equal(Sorted("_shares/team/a/b/f~parts/", "box/dir/empty/~", "box/dir/whole~", "box/elsewhere~", "box/log~parts/", "box/log~parts/", "box/staged~parts/"),
             await FoldersAsync(restored));
         await restored.StartAgainAsync();
         var copy = new BlobServiceClient(restored.ConnectionString, StorageFixture.BlobOptions()).GetBlobContainerClient("box");
@@ -416,6 +498,10 @@ public sealed class S3PlacesTests
     /// <summary>The keys without the ids at their ends.</summary>
     private static async Task<string[]> FoldersAsync(EmulatorProcess server, string bucket = Default) =>
         Sorted([.. (await ((S3Content)server.Content).KeysAsync(bucket)).Select(key => key[..^32])]);
+
+    private static DataLakeFileSystemClient Lake(EmulatorProcess server, string container) =>
+        new DataLakeServiceClient(new Uri($"http://127.0.0.1:{server.BlobPort}/{TestAccount.Name}"),
+            new Azure.Storage.StorageSharedKeyCredential(TestAccount.Name, TestAccount.Key)).GetFileSystemClient(container);
 
     private static MemoryStream Text(string text) => new(System.Text.Encoding.UTF8.GetBytes(text));
 
