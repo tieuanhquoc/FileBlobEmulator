@@ -4,7 +4,7 @@
 #   docker compose -f compose.sample.yml up -d
 services:
   storage:
-    image: tieuanhquoc/fileblobemulator:latest
+    image: ghcr.io/tieuanhquoc/fileblobemulator:latest
     depends_on:
       database:
         condition: service_healthy

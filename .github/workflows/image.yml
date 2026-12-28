@@ -1,0 +1,88 @@
+name: Image
+
+# Every pull request builds the image and tries it. A tag such as v1.2.3 also publishes it. The repository allows only
+# actions of GitHub, so this uses the docker commands of the runner.
+on:
+  pull_request:
+    branches: [ "master" ]
+  push:
+    tags: [ "v*" ]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/tieuanhquoc/fileblobemulator
+
+jobs:
+  build:
+    name: Build image (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+        - arch: amd64
+          runner: ubuntu-24.04
+        - arch: arm64
+          runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Check the version
+      if: github.event_name == 'push'
+      run: |
+        if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error::'$GITHUB_REF_NAME' is not a version such as v1.2.3 or v1.2.3-rc.1."
+          exit 1
+        fi
+
+    - name: Build
+      run: |
+        docker build -t candidate \
+          --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+          --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+          --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
+          --label "org.opencontainers.image.licenses=Apache-2.0" .
+
+    - name: Try the image
+      run: .github/scripts/try-image.sh candidate
+
+    - name: Push
+      if: github.event_name == 'push'
+      env:
+        TOKEN: ${{ github.token }}
+      run: |
+        docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+        docker tag candidate "$IMAGE:${GITHUB_REF_NAME#v}-$ARCH"
+        docker push "$IMAGE:${GITHUB_REF_NAME#v}-$ARCH"
+
+  # One name for both processors, only after both images work.
+  publish:
+    name: Publish
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+    - name: Publish under the version and as latest
+      env:
+        TOKEN: ${{ github.token }}
+      run: |
+        docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+        version="${GITHUB_REF_NAME#v}"
+        tags=(-t "$IMAGE:$version")
+        # A version such as 1.2.3-rc.1 is only for those who ask for it.
+        [[ "$version" == *-* ]] || tags+=(-t "$IMAGE:latest")
+        docker buildx imagetools create "${tags[@]}" "$IMAGE:$version-amd64" "$IMAGE:$version-arm64"
+        docker buildx imagetools inspect "$IMAGE:$version"
