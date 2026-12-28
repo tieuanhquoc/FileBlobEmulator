@@ -30,7 +30,7 @@
     <ItemGroup>
         <Using Include="Xunit" />
         <ProjectReference Include="..\..\src\services\FileBlobEmulator\FileBlobEmulator.csproj" />
-        <ProjectReference Include="..\..\src\tools\AzuriteImporter\AzuriteImporter.csproj" />
+        <ProjectReference Include="..\..\src\tools\StorageMigrator\StorageMigrator.csproj" />
     </ItemGroup>
 
 </Project>

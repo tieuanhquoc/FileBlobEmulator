@@ -70,6 +70,9 @@ public sealed class StorageEngine : IAsyncDisposable
     /// <inheritdoc cref="StoreClock.NextTick"/>
     public long NextTick() => _clock.NextTick();
 
+    /// <inheritdoc cref="StoreClock.ContinueAfter"/>
+    internal void ContinueAfter(long tick) => _clock.ContinueAfter(tick);
+
     public async ValueTask DisposeAsync()
     {
         // Deleting released content needs the database, so it ends first.

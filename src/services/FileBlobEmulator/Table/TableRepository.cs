@@ -95,5 +95,5 @@ internal static class TableRepository
         tableId, db.EntityKeys.Key(row.PartitionKey), db.EntityKeys.Key(row.RowKey));
 
     // Table names consist of ASCII letters and digits, so lower case is the same in every culture.
-    private static object TableKey(this Db db, string name) => db.Key(name.ToLowerInvariant());
+    internal static object TableKey(this Db db, string name) => db.Key(name.ToLowerInvariant());
 }

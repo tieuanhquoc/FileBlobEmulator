@@ -11,6 +11,10 @@ namespace FileBlobEmulator.Tests.Support;
 /// </summary>
 public sealed class EmulatorProcess : IAsyncDisposable
 {
+    // After a server was killed, the next one watches a database server for 7 seconds before it writes. Opening the
+    // database and S3 comes on top, and takes several seconds more on a busy machine.
+    private static readonly TimeSpan StartTime = TimeSpan.FromSeconds(40);
+
     private readonly StringBuilder _output = new();
     private string? _thumbprint;
     private Process? _process;
@@ -90,7 +94,7 @@ public sealed class EmulatorProcess : IAsyncDisposable
         Launch();
         using var handler = CreateHandler();
         using var http = new HttpClient(handler);
-        for (var attempt = 0; attempt < 200; attempt++)
+        for (var watch = Stopwatch.StartNew(); watch.Elapsed < StartTime;)
         {
             if (_process!.HasExited)
                 throw new InvalidOperationException("The server exited: " + Output);
@@ -208,13 +212,26 @@ public sealed class EmulatorProcess : IAsyncDisposable
     }
 
     /// <summary>Runs the command verify on the store of this server, which may be running. Returns exit code and output.</summary>
-    public async Task<(int ExitCode, string Output)> VerifyAsync()
+    public Task<(int ExitCode, string Output)> VerifyAsync() => RunCommandAsync("verify");
+
+    /// <summary>Runs a command with the settings of this server, which may be running. Returns exit code and output.</summary>
+    public async Task<(int ExitCode, string Output)> RunCommandAsync(params string[] arguments)
     {
-        using var verification = Process.Start(StartInfo("verify"))!;
-        var errors = verification.StandardError.ReadToEndAsync();
-        var output = await verification.StandardOutput.ReadToEndAsync();
-        await verification.WaitForExitAsync();
-        return (verification.ExitCode, output + await errors);
+        using var command = StartCommand(arguments);
+        var errors = command.StandardError.ReadToEndAsync();
+        var output = await command.StandardOutput.ReadToEndAsync();
+        await command.WaitForExitAsync();
+        return (command.ExitCode, output + await errors);
+    }
+
+    /// <summary>Starts a command for a test that ends it early.</summary>
+    public Process StartCommand(params string[] arguments) => Process.Start(StartInfo(arguments))!;
+
+    /// <summary>Makes a server that was not started keep everything in files, whatever the other tests use.</summary>
+    public void UseFiles()
+    {
+        foreach (var (name, _) in Database.Settings.Concat(Content.Settings))
+            Settings[name] = "";
     }
 
     private void Launch()

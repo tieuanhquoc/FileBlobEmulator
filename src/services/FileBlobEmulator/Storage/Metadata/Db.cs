@@ -64,6 +64,14 @@ public class Db(DbConnection connection, SqlDialect dialect) : IDisposable
         return rows;
     }
 
+    /// <summary>Goes through the rows one at a time, for tables that may not fit in memory.</summary>
+    internal void ForEach([ConstantExpected] string sql, Action<DbDataReader> read)
+    {
+        using var reader = Open(sql, []);
+        while (reader.Read())
+            read(reader);
+    }
+
     internal void BeginRead() => dialect.BeginRead(connection);
     internal void EndRead() => Run(dialect.Commit);
     internal void Rollback() => Run(dialect.Rollback);

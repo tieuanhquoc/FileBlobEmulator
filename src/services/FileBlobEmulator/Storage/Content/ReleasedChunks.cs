@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Storage.Content;
@@ -14,6 +15,10 @@ internal sealed class ReleasedChunks : IAsyncDisposable
     private const int MaxOpen = 10_000;
     private const int ParallelDeletes = 8;
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(30);
+
+    // A backup runs in another process, reads the metadata and then copies the content. Without this time, it would
+    // never catch up with blobs that are replaced all the time.
+    private static readonly TimeSpan KeepTime = TimeSpan.FromSeconds(10);
 
     // While the server stops, it still keeps every other server away from the store.
     private static readonly TimeSpan ShutdownTime = TimeSpan.FromSeconds(10);
@@ -48,7 +53,7 @@ internal sealed class ReleasedChunks : IAsyncDisposable
         await _stopping.CancelAsync();
         _deadline.CancelAfter(ShutdownTime);
         await _loop;
-        await TryDeleteAsync();
+        await TryDeleteAsync(keep: false);
         _deadline.Dispose();
         _stopping.Dispose();
         _signal.Dispose();
@@ -67,24 +72,32 @@ internal sealed class ReleasedChunks : IAsyncDisposable
         {
             try
             {
-                await _signal.WaitAsync(RetryInterval, _stopping.Token);
+                await _signal.WaitAsync(NextRun(), _stopping.Token);
             }
             catch (OperationCanceledException)
             {
                 return;
             }
 
-            await TryDeleteAsync();
+            await TryDeleteAsync(keep: true);
         }
     }
 
-    private async Task TryDeleteAsync()
+    /// <summary>When the next content has been kept long enough, or a failed or pinned one is worth another try.</summary>
+    private TimeSpan NextRun()
+    {
+        var ages = _open.Select(item => Stopwatch.GetElapsedTime(item.Seen)).Where(age => age < KeepTime).ToList();
+        // A little later than exact, so that it does not wake up just before.
+        return ages.Count == 0 ? RetryInterval : KeepTime - ages.Max() + TimeSpan.FromMilliseconds(50);
+    }
+
+    private async Task TryDeleteAsync(bool keep)
     {
         try
         {
             while (await ReadMoreAsync())
-                await DeleteOpenAsync();
-            await DeleteOpenAsync();
+                await DeleteOpenAsync(keep);
+            await DeleteOpenAsync(keep);
         }
         catch (Exception ex)
         {
@@ -101,7 +114,7 @@ internal sealed class ReleasedChunks : IAsyncDisposable
         // There is one writer, so the rows become visible in the order of their numbers.
         var rows = await _database.ReadAsync(db => db.Query(
             "SELECT sequence, chunk_id FROM pending_deletes WHERE sequence > ?1 ORDER BY sequence LIMIT ?2",
-            row => new PendingDelete(row.GetInt64(0), row.GetString(1)), _lastSeen, (long)PageSize));
+            row => new PendingDelete(row.GetInt64(0), row.GetString(1), Stopwatch.GetTimestamp()), _lastSeen, (long)PageSize));
         if (rows.Count == 0)
             return false;
         _open.AddRange(rows);
@@ -109,9 +122,11 @@ internal sealed class ReleasedChunks : IAsyncDisposable
         return rows.Count == PageSize;
     }
 
-    private async Task DeleteOpenAsync()
+    private async Task DeleteOpenAsync(bool keep)
     {
-        var deletable = _open.Where(item => !_pins.IsPinned(item.ChunkId)).ToList();
+        // With a full list, waiting would make the deletions fall behind the changes for good.
+        var deletable = _open.Where(item => !_pins.IsPinned(item.ChunkId) &&
+            (!keep || _open.Count >= MaxOpen || Stopwatch.GetElapsedTime(item.Seen) >= KeepTime)).ToList();
         if (deletable.Count == 0)
             return;
         var deleted = new System.Collections.Concurrent.ConcurrentDictionary<long, bool>();
@@ -138,5 +153,5 @@ internal sealed class ReleasedChunks : IAsyncDisposable
         }
     }
 
-    private sealed record PendingDelete(long Sequence, string ChunkId);
+    private sealed record PendingDelete(long Sequence, string ChunkId, long Seen);
 }

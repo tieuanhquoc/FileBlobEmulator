@@ -21,7 +21,8 @@ The server is `src/services/FileBlobEmulator`. Every request takes the same way:
 | Settings from environment variables | `src/services/FileBlobEmulator/Hosting/ServerOptions.cs` |
 | Request pipeline, errors, batch bodies, conditions, CORS | `src/services/FileBlobEmulator/Http/` |
 | Account key, SAS, Entra token, permission checks | `src/services/FileBlobEmulator/Auth/` |
-| Opening a store, deleting released content, `verify` | `src/services/FileBlobEmulator/Storage/` |
+| Opening a store, `verify`, reading a store for a command | `src/services/FileBlobEmulator/Storage/` |
+| `backup`, `check-backup`, `restore` | `src/services/FileBlobEmulator/Storage/Backup/`, arguments in `Hosting/StoreCommands.cs` |
 | Content on disk and in S3, uploads, crash recovery of files | `src/services/FileBlobEmulator/Storage/Content/` |
 | Databases: writer thread, readers, one dialect per database, lock against a second server | `src/services/FileBlobEmulator/Storage/Metadata/` |
 | Database tables | `src/services/FileBlobEmulator/Storage/Metadata/Schema.cs` |
@@ -35,7 +36,7 @@ The server is `src/services/FileBlobEmulator`. Every request takes the same way:
 | Port of the web page: signing in, SAS links, passing requests on to the services | `src/services/FileBlobEmulator/Ui/` |
 | Web page (React) | `src/web/storage-ui/src/`: `api/` requests, `lib/` logic, `ui/` shared parts, `screens/` |
 | Tests of the web page | `src/web/storage-ui/tests/`, in a browser `src/web/storage-ui/e2e/` |
-| Import from Azurite | `src/tools/AzuriteImporter/` |
+| Migration from Azure, Azurite and S3 | `src/tools/StorageMigrator/` |
 | Tests against the real server process | `tests/FileBlobEmulator.Tests/` |
 | Azure SDKs of four languages and the Azure CLI against a running server | `tests/clients/` |
 | Local run profile (ports, dev account) | `src/services/FileBlobEmulator/Properties/launchSettings.json` |
@@ -82,6 +83,8 @@ CI runs CodeQL, a build where every warning is an error, the tests of the web pa
 - Resolve what a request is about before `RequestAuthenticator` checks it. `/account/name` means a blob in `$root`, see `StorageRequest.AddressRootBlob`.
 - A SAS field that limits access and is not enforced belongs in `SasToken.UnsupportedLimits`, so that the token is refused.
 - `StorageRequest.Header` treats an empty header as missing. Use `SentHeader` only where empty means to clear what is stored.
+- A new table or column has to be in `StoreTables.cs`, or backups leave it out. A test compares them with the database.
+- Released content stays for 10 seconds before it is deleted, so that a backup in another process can catch up, see `ReleasedChunks`.
 - A table that refers to chunks has to be in `ChunkReferences.cs`. Otherwise content that is still in use can be deleted.
 - Every replacement and deletion of a blob goes through `BlobRetention`. Rows whose `snapshot` starts with `~` and a letter are kept ones, see `BlobKeys`.
 - Keys sort by UTF-8 bytes in every database. Use `Utf8Order` when comparing them in memory.
