@@ -38,9 +38,9 @@ try
         var app = Build(args, options, storage);
         await using (app.ConfigureAwait(false))
         {
-            Log.Information("Account {Account}, {Storage}, {Scheme} on {Address}, ports {Ports}, web page {UiPort}, static website {WebPort}",
+            Log.Information("Account {Account}, {Storage}, {Scheme} on {Address}, ports {Ports}, web page {UiPort}, static website {WebPort}, gateway {GatewayPort}",
                 options.Account.Name, options.Storage.ToString(), options.Certificate is null ? "http" : "https", options.ListenAddress,
-                options.Ports, PortText(options.UiPort), PortText(options.WebPort));
+                options.Ports, PortText(options.UiPort), PortText(options.WebPort), PortText(options.Gateway?.Port));
             await app.RunAsync(replaced.Token);
         }
     }
@@ -88,27 +88,44 @@ static WebApplication Build(string[] args, ServerOptions options, StorageEngine 
 
     var app = builder.Build();
     app.UseSerilogRequestLogging();
-    if (options.UiPort is { } pagePort)
-        app.MapWhen(http => http.Connection.LocalPort == pagePort, UiPage.Map);
-    if (options.WebPort is { } webPort)
+    if (options.Gateway is { } gateway)
     {
-        app.MapWhen(http => http.Connection.LocalPort == webPort,
-            site => site.Run(http => http.RequestServices.GetRequiredService<WebsiteEndpoint>().HandleAsync(http)));
+        app.Use((http, next) =>
+        {
+            if (http.Connection.LocalPort == gateway.Port)
+                gateway.RestoreScheme(http.Request);
+            return next(http);
+        });
     }
 
+    app.MapWhen(http => IsHealthCheck(http, options), health => health.Run(http => AnswerHealthAsync(http, storage)));
+    app.MapWhen(http => options.FindSite(http) is { Kind: SiteKind.Page }, UiPage.Map);
+    app.MapWhen(http => options.FindSite(http) is { Kind: SiteKind.Website },
+        site => site.Run(http => http.RequestServices.GetRequiredService<WebsiteEndpoint>().HandleAsync(http)));
     app.Run(async http =>
     {
-        // Account names cannot collide with this, because a request for an account alone is never a plain GET.
-        if (HttpMethods.IsGet(http.Request.Method) && http.Request.Path.Equals("/health", StringComparison.Ordinal))
+        if (options.FindSite(http) is not { } site)
         {
-            await AnswerHealthAsync(http, storage);
+            http.Response.StatusCode = StatusCodes.Status404NotFound;
+            await http.Response.WriteAsync("The gateway does not know this host name. A proxy in front of it has to pass on the Host header unchanged.\n",
+                http.RequestAborted);
             return;
         }
 
-        var dispatcher = http.RequestServices.GetRequiredService<StorageDispatcher>();
-        await dispatcher.HandleAsync(http, options.Ports[http.Connection.LocalPort]);
+        await http.RequestServices.GetRequiredService<StorageDispatcher>().HandleAsync(http, site.Service);
     });
     return app;
+}
+
+static bool IsHealthCheck(HttpContext http, ServerOptions options)
+{
+    if (!HttpMethods.IsGet(http.Request.Method) || !http.Request.Path.Equals("/health", StringComparison.Ordinal))
+        return false;
+    // Where the account is in the path, it cannot collide, because a request for an account alone is never a plain GET.
+    // In the gateway the same path is a blob or a file of the website. The other names are left for the check of a proxy.
+    return http.Connection.LocalPort == options.Gateway?.Port
+        ? options.FindSite(http) is null or { Kind: SiteKind.Page }
+        : options.FindSite(http) is { Kind: SiteKind.Storage };
 }
 
 static void Listen(KestrelServerOptions kestrel, ServerOptions options)
@@ -119,7 +136,7 @@ static void Listen(KestrelServerOptions kestrel, ServerOptions options)
     kestrel.Limits.MaxRequestBodySize = null;
     // A blob name of 1024 characters takes up to 12 bytes each when percent-encoded, and a SAS comes on top.
     kestrel.Limits.MaxRequestLineSize = 32 * 1024;
-    foreach (var port in options.Ports.Keys.Concat(new[] { options.UiPort, options.WebPort }.OfType<int>()))
+    foreach (var port in options.Ports.Keys.Concat(new[] { options.UiPort, options.WebPort, options.Gateway?.Port }.OfType<int>()))
     {
         kestrel.Listen(options.ListenAddress, port, listen =>
         {

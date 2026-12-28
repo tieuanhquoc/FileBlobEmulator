@@ -20,8 +20,12 @@ services:
       # File shares, and the static website.
       - "127.0.0.1:10004:10004"
       - "127.0.0.1:10005:10005"
+      # Everything on one port for a proxy, see GATEWAY_URL.
+      - "127.0.0.1:10006:10006"
     environment:
       BLOB_ACCOUNT_NAME: devstoreaccount1
+      # For example https://storage.example.com. Empty turns the gateway off.
+      GATEWAY_URL: ${GATEWAY_URL:-}
       # The public key of the storage emulator. Use another one when others can reach the ports.
       BLOB_ACCOUNT_KEY: ${BLOB_ACCOUNT_KEY:-Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==}
       METADATA_STORE: postgres

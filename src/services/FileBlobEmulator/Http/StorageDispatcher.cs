@@ -1,5 +1,6 @@
 using System.Xml.Linq;
 using FileBlobEmulator.Auth;
+using FileBlobEmulator.Hosting;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace FileBlobEmulator.Http;
@@ -134,13 +135,11 @@ public sealed class StorageDispatcher(
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Fragment.Length > 0 || url.Contains('\\', StringComparison.Ordinal))
             throw StorageException.InvalidHeader("x-ms-copy-source", url);
         // Only this server is a valid source. Fetching any URL a client names would let it reach internal services.
-        if (FindService(uri, request) is not { } kind || !sources.TryGetValue(kind, out var read))
+        if (FindService(uri, request) is not var (kind, host) || !sources.TryGetValue(kind, out var read))
             throw new StorageException(400, "CannotVerifyCopySource", "The copy source has to be on this server, under the same host name as the request, and in a service this operation can copy from.");
 
         var http = CreateContext(request, "GET", uri.PathAndQuery);
-        // Keeps the name the client uses for this server, and the port of the service that has the source.
-        var host = request.Http.Request.Host;
-        http.Request.Host = kind == request.Service ? host : new HostString(host.Host, uri.Port);
+        http.Request.Host = host;
         if (request.Header("x-ms-copy-source-authorization") is { } authorization)
             http.Request.Headers.Authorization = authorization;
         var source = StorageRequest.Parse(http, kind, account.Name);
@@ -152,20 +151,30 @@ public sealed class StorageDispatcher(
         return (source, read);
     }
 
-    /// <summary>The service of this server that a URL points to, or null when it is another server.</summary>
-    private ServiceKind? FindService(Uri uri, StorageRequest request)
+    /// <summary>
+    /// The service of this server that a URL points to and the name to ask it by, or null when it is another server. The
+    /// name stays the one the client uses for this server.
+    /// </summary>
+    private (ServiceKind Kind, HostString Host)? FindService(Uri uri, StorageRequest request)
     {
         var host = request.Http.Request.Host;
+        // The port the client uses can differ from the one the server listens on, for example with docker run -p.
+        var defaultPort = uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ? 443 : 80;
+        var samePort = uri.Port == (host.Port ?? defaultPort);
+        // In the gateway every service has a name of its own, and all of them the same port.
+        if (samePort && options.Gateway is { } gateway && gateway.Find(host.Host) is { Kind: SiteKind.Storage } &&
+            gateway.Find(uri.Host) is { Kind: SiteKind.Storage } site)
+            return (site.Service, new HostString(uri.Authority));
         // localhost, 127.0.0.1 and [::1] name the same server, and clients mix them.
         var sameHost = uri.Host.Equals(host.Host, StringComparison.OrdinalIgnoreCase) ||
                        (uri.IsLoopback && Uri.TryCreate($"http://{host.Host}/", UriKind.Absolute, out var own) && own.IsLoopback);
         if (!sameHost)
             return null;
-        // The port the client uses can differ from the one the server listens on, for example with docker run -p.
-        var defaultPort = uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ? 443 : 80;
-        if (uri.Port == (host.Port ?? defaultPort))
-            return request.Service;
-        return options.Ports.TryGetValue(uri.Port, out var kind) ? kind : null;
+        if (samePort)
+            return (request.Service, host);
+        return options.Ports.TryGetValue(uri.Port, out var kind)
+            ? (kind, kind == request.Service ? host : new HostString(host.Host, uri.Port))
+            : null;
     }
 
     /// <summary>A context for a request that arrives inside another one, such as a batch part.</summary>

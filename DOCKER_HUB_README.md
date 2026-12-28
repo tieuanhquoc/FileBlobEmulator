@@ -60,6 +60,9 @@ Open <http://localhost:10003> and sign in with the account key or a connection s
 | `FILE_PORTS` | Ports of the file share service | `10004` |
 | `UI_PORT` | Port of the web page, `off` turns it off | `10003` |
 | `WEB_PORT` | Port of the [static website](https://github.com/tieuanhquoc/FileBlobEmulator#static-website), `off` turns it off | `10005` |
+| `GATEWAY_URL` | Address under which one port serves everything, see [One Domain](https://github.com/tieuanhquoc/FileBlobEmulator#one-domain-for-everything) | none, the gateway is off |
+| `GATEWAY_PORT` | Port of the gateway, needs `GATEWAY_URL` | `10006` |
+| `ENTRA_TOKENS` | `false` refuses Entra ID tokens on all ports | `true`, with `GATEWAY_URL` `false` |
 | `BLOB_VERSIONING` | `true` keeps the old version of every blob that is changed or deleted | `false` |
 | `CONTAINER_RETENTION_DAYS` | Days during which a deleted container can be restored, up to 365 | `0` |
 | `LISTEN_ADDRESS` | IP address to listen on | `127.0.0.1` (image: `0.0.0.0`) |
@@ -84,6 +87,10 @@ Content of blobs and everything else (names, properties, queues, tables) are sto
 
 Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` or the role of the machine.
 
+## One Domain for Everything
+
+With `GATEWAY_URL=https://storage.example.com`, port 10006 serves everything, and the host name decides instead of the port. A proxy or tunnel with the certificate only needs this one port. Clients connect with `EndpointSuffix=core.storage.example.com`, and `storage.example.com` shows the web page. The [README on GitHub](https://github.com/tieuanhquoc/FileBlobEmulator#one-domain-for-everything) lists the names, has an example for nginx and tells what a proxy must not change. Use an account key of your own, the one from the quick start is public.
+
 ## What Is Supported
 
 | Service | Supported |
@@ -98,7 +105,7 @@ Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_A
 |------------|-------|
 | Connection string or account key | Signature is checked (SharedKey and SharedKeyLite) |
 | Account SAS, service SAS, user delegation SAS | Signature, permissions, times and protocol are checked. The IP range `sip` is not |
-| Entra ID token | Needs HTTPS. Only lifetime, issuer and audience are checked, **not the signature**, so any token of that form gets full access |
+| Entra ID token | Needs HTTPS, and `ENTRA_TOKENS=true` when there is a gateway. Only lifetime, issuer and audience are checked, **not the signature**, so any token of that form gets full access |
 | No credentials | Refused, except for reading containers with public access |
 
 Tried on 2026-12-25 against the Docker image with content on disk and SQLite, using [tests/clients](https://github.com/tieuanhquoc/FileBlobEmulator/tree/master/tests/clients):

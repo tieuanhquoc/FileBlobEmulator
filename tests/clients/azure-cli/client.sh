@@ -46,7 +46,7 @@ check "file share list" "$(az storage file list --share-name "cli-$run" --path "
 az storage share delete --name "cli-$run" --output none
 
 # Data Lake is served by the port for blobs, and these commands take its address only as an option.
-lake() { env -u AZURE_STORAGE_CONNECTION_STRING az storage fs "$@" --account-name "$(part AccountName)" --account-key "$(part AccountKey)" --blob-endpoint "$(part BlobEndpoint)"; }
+lake() { env -u AZURE_STORAGE_CONNECTION_STRING az storage fs "$@" --account-name "$(part AccountName)" --account-key "$(part AccountKey)" --blob-endpoint "$(part BlobEndpoint | sed "s/[.]blob[.]/.dfs./")"; }
 part() { printf '%s' "$STORAGE_CONNECTION" | tr ';' '\n' | sed -n "s/^$1=//p"; }
 lake create --name "cli-lake-$run" --output none
 lake file upload --file-system "cli-lake-$run" --path "$name" --source "$file" --output none

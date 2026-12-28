@@ -1,3 +1,4 @@
+using FileBlobEmulator.Hosting;
 using FileBlobEmulator.Http;
 
 namespace FileBlobEmulator.Auth;
@@ -22,7 +23,7 @@ public sealed record Grant(
 }
 
 /// <summary>Decides whether a request may run. Anything that is not explicitly allowed is refused.</summary>
-public sealed class RequestAuthenticator(StorageAccount account)
+public sealed class RequestAuthenticator(StorageAccount account, ServerOptions options)
 {
     /// <param name="request">The request to check.</param>
     /// <param name="operation">What it wants to do.</param>
@@ -65,7 +66,12 @@ public sealed class RequestAuthenticator(StorageAccount account)
         var scheme = space < 0 ? authorization : authorization[..space];
         var value = space < 0 ? "" : authorization[(space + 1)..].Trim();
         if (scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase))
-            return new Grant(Bearer: BearerToken.Validate(request, value));
+        {
+            return options.AcceptsEntraTokens
+                ? new Grant(Bearer: BearerToken.Validate(request, value))
+                : throw new StorageException(403, "AuthenticationFailed",
+                    "This server does not accept Entra ID tokens, because it cannot check who signed them. ENTRA_TOKENS=true turns them on.");
+        }
 
         if (!scheme.Equals("SharedKey", StringComparison.OrdinalIgnoreCase) && !scheme.Equals("SharedKeyLite", StringComparison.OrdinalIgnoreCase))
             throw new StorageException(400, "InvalidAuthenticationInfo", "Authentication information is not given in the correct format.");

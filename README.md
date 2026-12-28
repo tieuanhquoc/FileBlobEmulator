@@ -100,7 +100,7 @@ await file.CreateAsync(content.Length);
 await file.UploadAsync(content);
 ```
 
-Data Lake has no port of its own. Its SDKs use the address of the blob service, `http://127.0.0.1:10000/<name>`.
+Data Lake has no port of its own. Its SDKs use the address of the blob service, `http://127.0.0.1:10000/<name>`. Behind a [gateway](#one-domain-for-everything) it has a name of its own, which the SDK for Python and `az storage fs` need.
 
 **Azure CLI**
 
@@ -119,7 +119,7 @@ Open <http://localhost:10003> and sign in with the account key or a connection s
 
 - The key is checked by the server and is not kept in the browser. Signing in ends when the server restarts, or after 12 hours without use.
 - The page has the rights of the account key. Publish the port only where you would also give out the key, and use HTTPS when others can listen.
-- A proxy in front of it has to pass on the `Host` header unchanged. Otherwise the server takes the requests for those of a foreign page and refuses them.
+- A proxy in front of it has to pass on the `Host` header unchanged. Otherwise the server takes the requests for those of a foreign page and refuses them. See [One Domain](#one-domain-for-everything).
 - When Docker publishes the services under other ports, enter those on the *Connection* page. SAS links and copied addresses use them then.
 
 <details>
@@ -145,6 +145,9 @@ All settings are environment variables.
 | `FILE_PORTS` | Ports of the file share service | `10004` |
 | `UI_PORT` | Port of the web page, `off` turns it off | `10003` |
 | `WEB_PORT` | Port of the [static website](#static-website), `off` turns it off | `10005` |
+| `GATEWAY_URL` | Address under which one port serves everything, see [One Domain](#one-domain-for-everything) | none, the gateway is off |
+| `GATEWAY_PORT` | Port of the gateway, needs `GATEWAY_URL` | `10006` |
+| `ENTRA_TOKENS` | `false` refuses Entra ID tokens on all ports | `true`, with `GATEWAY_URL` `false` |
 | `BLOB_VERSIONING` | `true` keeps the old version of every blob that is changed or deleted | `false` |
 | `CONTAINER_RETENTION_DAYS` | Days during which a deleted container can be restored, up to 365 | `0` |
 | `LISTEN_ADDRESS` | IP address to listen on | `127.0.0.1` (image: `0.0.0.0`) |
@@ -171,6 +174,63 @@ Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_A
 
 `GET /health` answers `ok` when the server is ready.
 
+## One Domain for Everything
+
+With `GATEWAY_URL=https://storage.example.com` the server opens one more port, 10006, where the host name decides instead of the port. A proxy or tunnel that has the certificate only needs to send all these names there:
+
+| Name | Leads to |
+|------|----------|
+| `storage.example.com` | Web page |
+| `<account>.blob.core.storage.example.com` | Blobs |
+| `<account>.dfs.core.storage.example.com` | Data Lake |
+| `<account>.queue.core.storage.example.com` | Queues |
+| `<account>.table.core.storage.example.com` | Tables |
+| `<account>.file.core.storage.example.com` | File shares |
+| `<account>.web.core.storage.example.com` | [Static website](#static-website) |
+
+The names are built like those of Azure, so the short connection string works:
+
+```
+DefaultEndpointsProtocol=https;AccountName=<account>;AccountKey=<key>;EndpointSuffix=core.storage.example.com
+```
+
+The services cannot be told apart by a path such as `/blob`. SDKs would read the names of containers wrongly, and the path is part of the signature.
+
+- **Certificate:** a wildcard covers only one level, so `*.storage.example.com` is not enough. The certificate has to list the names above.
+- **`Host` header:** the proxy has to pass it on unchanged. Otherwise the gateway answers 404.
+- **HTTPS:** the server takes every request at this port for HTTPS when the address begins with `https`, unless the proxy sends `X-Forwarded-Proto: http`. Let only the proxy reach the port.
+- **HTTP/2:** turn it off in the proxy. With it, browsers send header names in lower case, and metadata that is saved in the web page loses its capitals.
+- **Account key:** the key from the quick start is public. Use one of your own, for example from `openssl rand -base64 64`.
+- **Size:** the proxy must not limit or buffer uploads. Clients send up to several hundred MB in one request.
+- **Entra ID tokens** are refused on all ports once there is a gateway, because their signature is not checked and anyone could make one up. Only set `ENTRA_TOKENS=true` in a network where you trust everyone.
+- The other ports stay open. Do not publish them when only the gateway should be reachable.
+
+For nginx, with the names above in `server_name` and without `http2`:
+
+```nginx
+server {
+    # listen, server_name and the certificate
+    underscores_in_headers on;             # metadata such as my_key is dropped otherwise
+    large_client_header_buffers 4 32k;     # long blob names with a SAS
+
+    location / {
+        proxy_pass http://127.0.0.1:10006;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        client_max_body_size 0;
+    }
+}
+```
+
+**Proxies written in Go**, such as Caddy, Traefik and cloudflared, change the capitals of metadata names: `mykey` is stored as `Mykey`. This was seen with the proxy of the Go library, not with these programs. It does not matter to clients that ignore capitals, like the SDK for .NET.
+
+The gateway was tried on 2026-12-28 with the SDKs and the Azure CLI below, and with Python, JavaScript and the Azure CLI behind a small HTTPS proxy written for that. The configuration for nginx was **not tried yet**.
+
+To try it on one computer without a proxy, use `GATEWAY_URL=http://storage.localhost:10006`. Most systems resolve names that end in `.localhost` by themselves.
+
 ## What Is Supported
 
 | Service | Supported |
@@ -185,7 +245,7 @@ Credentials for S3 come from the usual places of the AWS SDK, for example `AWS_A
 |------------|-------|
 | Connection string or account key | Signature is checked (SharedKey and SharedKeyLite) |
 | Account SAS, service SAS, user delegation SAS | Signature, permissions, times and protocol are checked. The IP range `sip` is not |
-| Entra ID token | Needs HTTPS. Only lifetime, issuer and audience are checked, **not the signature**, so any token of that form gets full access |
+| Entra ID token | Needs HTTPS, and `ENTRA_TOKENS=true` when there is a gateway. Only lifetime, issuer and audience are checked, **not the signature**, so any token of that form gets full access |
 | No credentials | Refused, except for reading containers with public access |
 
 Tried on 2026-12-25 against the Docker image with content on disk and SQLite, using [tests/clients](tests/clients):

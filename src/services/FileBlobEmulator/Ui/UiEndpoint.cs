@@ -127,12 +127,12 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, ServerOptions opt
         switch (http.Request.Method)
         {
             case "GET":
-                await http.Response.WriteAsJsonAsync(Describe(sessions.IsActive(token)), http.RequestAborted);
+                await http.Response.WriteAsJsonAsync(Describe(http, sessions.IsActive(token)), http.RequestAborted);
                 return;
             case "DELETE":
                 sessions.End(token);
                 http.Response.Cookies.Delete(name);
-                await http.Response.WriteAsJsonAsync(Describe(false), http.RequestAborted);
+                await http.Response.WriteAsJsonAsync(Describe(http, false), http.RequestAborted);
                 return;
             case "POST":
                 break;
@@ -157,11 +157,11 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, ServerOptions opt
         {
             HttpOnly = true, SameSite = SameSiteMode.Strict, Secure = http.Request.IsHttps, Path = "/", IsEssential = true
         });
-        await http.Response.WriteAsJsonAsync(Describe(true), http.RequestAborted);
+        await http.Response.WriteAsJsonAsync(Describe(http, true), http.RequestAborted);
     }
 
     /// <summary>What the page shows about this server. Nothing of it is told to someone who is not signed in.</summary>
-    private object Describe(bool isSignedIn) => !isSignedIn
+    private object Describe(HttpContext http, bool isSignedIn) => !isSignedIn
         ? new { signedIn = false }
         : new
         {
@@ -175,7 +175,11 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, ServerOptions opt
                 MetadataKind.MySql => "MySQL",
                 _ => "SQLite"
             },
-            ports = new { blob = PortOf(ServiceKind.Blob), queue = PortOf(ServiceKind.Queue), table = PortOf(ServiceKind.Table) }
+            ports = new { blob = PortOf(ServiceKind.Blob), queue = PortOf(ServiceKind.Queue), table = PortOf(ServiceKind.Table) },
+            // Someone who came through the gateway may not reach the ports at all.
+            addresses = options.Gateway is { } gateway && http.Connection.LocalPort == gateway.Port
+                ? new { blob = gateway.EndpointOf(ServiceKind.Blob), queue = gateway.EndpointOf(ServiceKind.Queue), table = gateway.EndpointOf(ServiceKind.Table) }
+                : null
         };
 
     private int? PortOf(ServiceKind kind) => options.Ports.Where(port => port.Value == kind).Select(port => (int?)port.Key).FirstOrDefault();

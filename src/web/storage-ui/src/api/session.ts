@@ -8,6 +8,8 @@ export interface Session {
     metadata: string;
     /** Ports inside the machine or container of the server. They can be published under other numbers. */
     ports: { blob: number | null; queue: number | null; table: number | null };
+    /** Where clients find the services, when this page came through the gateway. */
+    addresses: { blob: string; queue: string; table: string } | null;
 }
 
 type Answer = ({ signedIn: true } & Session) | { signedIn: false };

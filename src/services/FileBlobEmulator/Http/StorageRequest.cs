@@ -175,12 +175,12 @@ public sealed class StorageRequest
         var rest = RawPath.TrimStart('/');
         var host = Http.Request.Host.Host;
         var label = host.Split('.')[0];
-        IsHostStyle = host.Contains('.', StringComparison.Ordinal) && StripSecondary(label, out _)
-            .Equals(configuredAccount, StringComparison.OrdinalIgnoreCase);
+        IsHostStyle = host.Contains('.', StringComparison.Ordinal) && IsAccountLabel(label, configuredAccount);
         string accountPart;
         if (IsHostStyle)
         {
-            accountPart = label;
+            // Clients write host names in lower case, whatever the account is called.
+            accountPart = configuredAccount + label[configuredAccount.Length..];
         }
         else
         {
@@ -194,6 +194,10 @@ public sealed class StorageRequest
         Resource = first.Length == 0 ? null : Uri.UnescapeDataString(first);
         Item = string.IsNullOrEmpty(second) ? null : Uri.UnescapeDataString(second);
     }
+
+    /// <summary>Whether the first part of a host name is this account or its secondary endpoint.</summary>
+    public static bool IsAccountLabel(string label, string account) =>
+        StripSecondary(label, out _).Equals(account, StringComparison.OrdinalIgnoreCase);
 
     private static string StripSecondary(string account, out bool secondary)
     {

@@ -71,7 +71,8 @@ check("file share is listed after a rename", [item.name for item in share.list_d
 share.delete_share()
 
 # A connection string without an address for Data Lake would lead to Azure. It is served by the port for blobs.
-lakes = DataLakeServiceClient(service.url, credential=service.credential.account_key)
+# In a name like those of Azure, this SDK finds the account only behind the host of Data Lake.
+lakes = DataLakeServiceClient(service.url.replace(".blob.", ".dfs."), credential=service.credential.account_key)
 lake = lakes.create_file_system(f"python-lake-{run}")
 lake.get_file_client("thư mục/Hóa đơn #1 100%.txt").upload_data(large, overwrite=True, chunk_size=4 << 20)
 lake.get_directory_client("thư mục").rename_directory(f"{lake.file_system_name}/moved")
