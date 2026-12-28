@@ -56,7 +56,7 @@ internal sealed class StoreBackup(StoreReader store, BackupDirectory target, ILo
         for (var round = 1; round <= MaxRounds; round++)
         {
             var created = DateTimeOffset.UtcNow;
-            var metadata = store.Read(db => ReadTables(db, partial));
+            var metadata = store.ReadAddresses(db => ReadTables(db, partial));
             var absent = await CopyContentAsync(metadata.Chunks);
             // The server drops content from the metadata before it deletes it. What is still there now is really gone.
             var known = absent.Count == 0 ? [] : store.Read(db => db.Query("SELECT id FROM chunks", row => row.GetString(0))).ToHashSet(StringComparer.Ordinal);
@@ -90,8 +90,8 @@ internal sealed class StoreBackup(StoreReader store, BackupDirectory target, ILo
             });
             return file.Finish(table.Columns.Select(column => column.Name));
         }).ToList();
-        var chunks = new Dictionary<string, long>(StringComparer.Ordinal);
-        db.ForEach("SELECT id, length FROM chunks", row => chunks.Add(row.GetString(0), row.GetInt64(1)));
+        var chunks = new Dictionary<ChunkAddress, long>();
+        db.ForEach("SELECT id, place_id, object_key, length FROM chunks", row => chunks.Add(ChunkAddress.Read(row, 0), row.GetInt64(3)));
         return new Metadata(tables, chunks, db.Scalar<long>("SELECT last_tick FROM writer WHERE id = 1"));
     }
 
@@ -113,12 +113,13 @@ internal sealed class StoreBackup(StoreReader store, BackupDirectory target, ILo
     }
 
     /// <summary>Copies what the backup does not have yet. Returns the ids that the store does not have in full.</summary>
-    private async Task<IReadOnlyCollection<string>> CopyContentAsync(Dictionary<string, long> chunks)
+    private async Task<IReadOnlyCollection<string>> CopyContentAsync(Dictionary<ChunkAddress, long> chunks)
     {
         var absent = new ConcurrentBag<string>();
         await Parallel.ForEachAsync(chunks, new ParallelOptions { MaxDegreeOfParallelism = ParallelCopies }, async (chunk, token) =>
         {
-            var (id, length) = chunk;
+            var (address, length) = chunk;
+            var id = address.Id;
             if (target.HasContent(id, length))
             {
                 // Copied by a backup that did not finish, so no manifest has its hash.
@@ -127,7 +128,7 @@ internal sealed class StoreBackup(StoreReader store, BackupDirectory target, ILo
                 return;
             }
 
-            if (await CopyAsync(id, length, token) is not { } hash)
+            if (await CopyAsync(address, length, token) is not { } hash)
             {
                 absent.Add(id);
                 return;
@@ -140,13 +141,13 @@ internal sealed class StoreBackup(StoreReader store, BackupDirectory target, ILo
         return absent;
     }
 
-    private async Task<string?> CopyAsync(string id, long length, CancellationToken cancellationToken)
+    private async Task<string?> CopyAsync(ChunkAddress chunk, long length, CancellationToken cancellationToken)
     {
         try
         {
-            var source = await store.Content.OpenReadAsync(id, 0, length, cancellationToken);
+            var source = await store.Content.OpenReadAsync(chunk, 0, length, cancellationToken);
             await using (source.ConfigureAwait(false))
-                return await target.AddContentAsync(id, length, source, cancellationToken);
+                return await target.AddContentAsync(chunk.Id, length, source, cancellationToken);
         }
         catch (Exception ex) when (ex is FileNotFoundException or EndOfStreamException)
         {
@@ -154,12 +155,13 @@ internal sealed class StoreBackup(StoreReader store, BackupDirectory target, ILo
         }
     }
 
-    private BackupTable WriteChunks(string partial, Dictionary<string, long> chunks, List<string> lost)
+    // Where the content was is left out, because it says nothing about the store that the backup is restored into.
+    private BackupTable WriteChunks(string partial, Dictionary<ChunkAddress, long> chunks, List<string> lost)
     {
         var without = lost.ToHashSet(StringComparer.Ordinal);
         using var file = new TableFile(partial, StoreTables.Chunks);
-        foreach (var (id, length) in chunks)
-            file.Add([id, length, without.Contains(id) ? null : _hashes[id]]);
+        foreach (var (chunk, length) in chunks)
+            file.Add([chunk.Id, length, without.Contains(chunk.Id) ? null : _hashes[chunk.Id]]);
         return file.Finish(["id", "length", "sha256"]);
     }
 
@@ -173,5 +175,5 @@ internal sealed class StoreBackup(StoreReader store, BackupDirectory target, ILo
     private static bool IsInside(string path, string parent) =>
         Path.GetRelativePath(parent, path) is var relative && !relative.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relative);
 
-    private sealed record Metadata(List<BackupTable> Tables, Dictionary<string, long> Chunks, long LastTick);
+    private sealed record Metadata(List<BackupTable> Tables, Dictionary<ChunkAddress, long> Chunks, long LastTick);
 }

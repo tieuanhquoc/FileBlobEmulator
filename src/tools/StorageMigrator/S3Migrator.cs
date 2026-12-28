@@ -160,13 +160,15 @@ internal sealed class S3Migrator(IAmazonS3 source, string? bucket, BlobServiceCl
 
     private async Task<bool> IsOwnStoreAsync(string name)
     {
-        // The server may keep its content under a prefix, always with this file beside the folder chunks.
+        // The server may keep its content under a prefix. How it names the objects there has changed, but this file has
+        // always had an id of 32 digits and nothing else.
         await foreach (var item in ObjectsAsync(name))
         {
-            if (!item.Key.EndsWith("/store.id", StringComparison.Ordinal) && item.Key is not "store.id")
+            if ((!item.Key.EndsWith("/store.id", StringComparison.Ordinal) && item.Key is not "store.id") || item.Size != 32)
                 continue;
-            var chunks = item.Key[..^"store.id".Length] + "chunks/";
-            if ((await source.ListObjectsV2Async(new ListObjectsV2Request { BucketName = name, Prefix = chunks, MaxKeys = 1 })).S3Objects is { Count: > 0 })
+            using var response = await source.GetObjectAsync(name, item.Key);
+            using var reader = new StreamReader(response.ResponseStream);
+            if (Guid.TryParseExact(await reader.ReadToEndAsync(), "N", out _))
                 return true;
         }
 

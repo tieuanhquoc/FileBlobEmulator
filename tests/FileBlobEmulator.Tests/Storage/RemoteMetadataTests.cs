@@ -169,12 +169,54 @@ public sealed class RemoteMetadataTests
     {
         Assert.SkipWhen(TestDatabase.IsLocal, NeedsServer);
         await using var first = await EmulatorProcess.StartAsync();
-        first.Database.Run("UPDATE meta SET value = '2' WHERE value = '3'");
+        // The version is the only value of one character. The name of the other column is quoted differently everywhere.
+        first.Database.Run("UPDATE meta SET value = '2' WHERE value NOT LIKE '__%'");
         await using var second = await EmulatorProcess.CreateAsync();
         second.Database = first.Database;
         Assert.Equal(1, await second.StartExpectingExitAsync());
         Assert.Contains("in use by another server", second.Output, StringComparison.Ordinal);
-        Assert.Equal(["2"], first.Database.Column("SELECT value FROM meta WHERE value IN ('2', '3')"));
+        Assert.Equal(["2"], first.Database.Column("SELECT value FROM meta WHERE value NOT LIKE '__%'"));
+    }
+
+    /// <summary>
+    /// An upgrade of a big store takes longer than a second server watches for signs of life. On MySQL each step is
+    /// committed on its own, so a second server that took over would work on tables that are half upgraded.
+    /// </summary>
+    [Fact]
+    public async Task Nobody_takes_over_a_store_during_a_long_upgrade()
+    {
+        Assert.SkipWhen(TestDatabase.IsLocal, NeedsServer);
+        await using var first = await EmulatorProcess.StartAsync();
+        await Client(first).CreateBlobContainerAsync("box");
+        await first.StopAsync();
+        first.Database.GoBackToVersion3();
+        await using var second = await EmulatorProcess.CreateAsync();
+        second.Database = first.Database;
+
+        await using var connection = first.Database.Open();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        // Keeps the upgrade waiting before the step that changes this table. No other table is connected to it.
+        command.CommandText = "INSERT INTO pending_deletes(chunk_id) VALUES('x')";
+        await command.ExecuteNonQueryAsync();
+        var upgrading = first.StartAgainAsync();
+        for (var end = DateTime.UtcNow.AddSeconds(20); !first.Output.Contains("Upgrading the metadata", StringComparison.Ordinal); await Task.Delay(50))
+            Assert.True(DateTime.UtcNow < end, first.Output);
+        await Task.Delay(1000);
+        var refused = second.StartExpectingExitAsync();
+        await Task.Delay(TimeSpan.FromSeconds(12));
+        Assert.False(upgrading.IsCompleted, "The upgrade did not wait, so this proves nothing.");
+        await transaction.RollbackAsync();
+
+        Assert.Equal(1, await refused);
+        Assert.True(second.Output.Contains("in use by another server", StringComparison.Ordinal) ||
+            second.Output.Contains("was upgraded by another server", StringComparison.Ordinal), second.Output);
+        await upgrading;
+        Assert.Equal(["box"], Client(first).GetBlobContainers().Select(container => container.Name));
+        var blob = Client(first).GetBlobContainerClient("box").GetBlobClient("after");
+        await blob.UploadAsync(BinaryData.FromString("after"));
+        Assert.Equal("after", (await blob.DownloadContentAsync()).Value.Content.ToString());
     }
 
     /// <summary>

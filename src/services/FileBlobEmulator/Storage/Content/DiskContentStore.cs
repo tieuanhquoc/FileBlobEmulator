@@ -10,7 +10,9 @@ public sealed class DiskContentStore(DataDirectory directory, ILogger<DiskConten
 
     public string Description => $"'{directory.Root}'";
 
-    public async Task<NewChunk> WriteAsync(Stream body, long maxLength, bool withCrc64, CancellationToken cancellationToken)
+    public IReadOnlyCollection<long?> Places { get; } = [null];
+
+    public async Task<NewChunk> WriteAsync(ContentOwner owner, long? place, Stream body, long maxLength, bool withCrc64, CancellationToken cancellationToken)
     {
         var id = Guid.NewGuid().ToString("N");
         var incoming = Path.Combine(directory.Incoming, id);
@@ -41,7 +43,7 @@ public sealed class DiskContentStore(DataDirectory directory, ILogger<DiskConten
             }
 
             await Task.Run(() => DurableFileSystem.Move(incoming, directory.PathOf(id)), CancellationToken.None);
-            return new NewChunk(id, digest.Length, digest.Md5(), digest.Crc64());
+            return new NewChunk(new ChunkAddress(id, null, null), digest.Length, digest.Md5(), digest.Crc64());
         }
         catch
         {
@@ -54,13 +56,13 @@ public sealed class DiskContentStore(DataDirectory directory, ILogger<DiskConten
         }
     }
 
-    public Task<Stream> OpenReadAsync(string id, long offset, long length, CancellationToken cancellationToken) =>
-        Task.FromResult<Stream>(new FileStream(directory.PathOf(id), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+    public Task<Stream> OpenReadAsync(ChunkAddress chunk, long offset, long length, CancellationToken cancellationToken) =>
+        Task.FromResult<Stream>(new FileStream(directory.PathOf(chunk.Id), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
             BufferSize, useAsync: true) { Position = offset });
 
-    public Task DeleteAsync(string id, CancellationToken cancellationToken)
+    public Task DeleteAsync(ChunkAddress chunk, CancellationToken cancellationToken)
     {
-        DeleteFile(directory.PathOf(id));
+        DeleteFile(directory.PathOf(chunk.Id));
         return Task.CompletedTask;
     }
 
@@ -95,7 +97,7 @@ public sealed class DiskContentStore(DataDirectory directory, ILogger<DiskConten
     {
         try
         {
-            return new StoredContent(file.Name, file.Length, file.LastWriteTimeUtc);
+            return new StoredContent(new ChunkAddress(file.Name, null, null), file.Length, file.LastWriteTimeUtc);
         }
         catch (FileNotFoundException)
         {

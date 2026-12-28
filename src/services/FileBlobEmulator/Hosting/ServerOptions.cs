@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
 using FileBlobEmulator.Storage;
@@ -177,6 +178,9 @@ public sealed record ServerOptions(
         if (Value("S3_PATH_STYLE") is { } text && !bool.TryParse(text, out pathStyle))
             throw new ConfigurationException($"S3_PATH_STYLE '{text}' is neither true nor false.");
         var prefix = (Value("S3_PREFIX") ?? "").Trim('/');
+        // A key has 1024 bytes, and names of containers and blobs need the rest.
+        if (Encoding.UTF8.GetByteCount(prefix) > 500)
+            throw new ConfigurationException("S3_PREFIX is longer than 500 bytes.");
         return new S3Options(bucket ?? throw Missing("S3_BUCKET"), prefix.Length > 0 ? prefix + "/" : "", region, endpoint, pathStyle);
     }
 

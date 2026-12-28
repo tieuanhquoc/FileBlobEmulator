@@ -5,6 +5,16 @@ using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Http;
 
+/// <summary>What a request sends of the blob or file it is addressed to.</summary>
+internal enum ContentKind
+{
+    /// <summary>A block, a page or another piece. More of them can follow, also when this one happens to be everything.</summary>
+    Part,
+
+    /// <summary>All of it, which makes one object that can be used without this server.</summary>
+    Whole
+}
+
 /// <summary>
 /// Moves content between requests and the store in the one order that cannot lose it. Every service with content uses
 /// these methods.
@@ -12,13 +22,14 @@ namespace FileBlobEmulator.Http;
 internal static class ContentTransfer
 {
     /// <summary>Stores the request body and checks it against the checksums the client sent.</summary>
-    public static async Task<NewChunk> ReceiveAsync(this StorageEngine storage, StorageRequest request, long maxLength, params string[] md5Headers)
+    public static async Task<NewChunk> ReceiveAsync(
+        this StorageEngine storage, StorageRequest request, ContentKind kind, long maxLength, params string[] md5Headers)
     {
         var declared = request.Http.Request.ContentLength;
         if (declared > maxLength)
             throw new BodyTooLargeException(maxLength);
         var withCrc64 = request.Header(BodyChecksums.Crc64Header) is not null;
-        var chunk = await storage.Chunks.WriteAsync(request.Http.Request.Body, maxLength, withCrc64, request.Aborted);
+        var chunk = await storage.Chunks.WriteAsync(OwnerOf(request, kind), request.Http.Request.Body,maxLength, withCrc64, request.Aborted);
         try
         {
             if (declared is not null && declared != chunk.Length)
@@ -45,8 +56,8 @@ internal static class ContentTransfer
             {
                 db.RegisterChunk(chunk);
                 var result = change(db);
-                if (chunk.Id is not null)
-                    db.ReleaseChunks([chunk.Id]);
+                if (chunk.Address is not null)
+                    db.ReleaseChunks([chunk.Address.Id]);
                 return result;
             });
         }
@@ -61,6 +72,9 @@ internal static class ContentTransfer
             throw;
         }
     }
+
+    private static ContentOwner OwnerOf(StorageRequest request, ContentKind kind) =>
+        new(request.Service == ServiceKind.File, request.Resource ?? "", request.Item ?? "", kind == ContentKind.Whole);
 
     private const string SourceCrc64Header = "x-ms-source-content-crc64";
     private const string SourceMd5Header = "x-ms-source-content-md5";
@@ -80,11 +94,13 @@ internal static class ContentTransfer
     }
 
     /// <summary>Stores content that is read from another place on this server, and checks it like an upload.</summary>
-    public static async Task<NewChunk> StoreCopyAsync(this StorageEngine storage, StorageRequest request, BlobContentStream content, long maxLength)
+    public static async Task<NewChunk> StoreCopyAsync(
+        this StorageEngine storage, StorageRequest request, ContentKind kind, BlobContentStream content, long maxLength)
     {
         await using (content.ConfigureAwait(false))
         {
-            var chunk = await storage.Chunks.WriteAsync(content, maxLength, request.Header(SourceCrc64Header) is not null, request.Aborted);
+            var withCrc64 = request.Header(SourceCrc64Header) is not null;
+            var chunk = await storage.Chunks.WriteAsync(OwnerOf(request, kind), content, maxLength, withCrc64, request.Aborted);
             try
             {
                 BodyChecksums.Verify(request, chunk.Md5, chunk.Crc64, SourceCrc64Header, SourceMd5Header);

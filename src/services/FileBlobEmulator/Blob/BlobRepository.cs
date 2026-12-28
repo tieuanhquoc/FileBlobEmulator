@@ -1,5 +1,6 @@
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
+using FileBlobEmulator.Storage.Content;
 using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Blob;
@@ -201,12 +202,13 @@ internal static class BlobRepository
     public static List<Extent> Extents(this Db db, long blobId, long start = 0, long end = long.MaxValue) => db.Query(
         // The extent that begins before the range can still reach into it.
         """
-        SELECT "offset", length, chunk_id, chunk_offset, block_id FROM extents
-        WHERE blob_id = ?1 AND "offset" < ?3
-          AND "offset" >= COALESCE((SELECT MAX("offset") FROM extents WHERE blob_id = ?1 AND "offset" <= ?2), 0)
-          AND "offset" + length > ?2
-        ORDER BY "offset"
-        """, row => new Extent(row.GetInt64(0), row.GetInt64(1), row.GetString(2), row.GetInt64(3), row.IsDBNull(4) ? null : row.GetString(4)),
+        SELECT e."offset", e.length, e.chunk_offset, e.block_id, c.id, c.place_id, c.object_key
+        FROM extents e JOIN chunks c ON c.id = e.chunk_id
+        WHERE e.blob_id = ?1 AND e."offset" < ?3
+          AND e."offset" >= COALESCE((SELECT MAX("offset") FROM extents WHERE blob_id = ?1 AND "offset" <= ?2), 0)
+          AND e."offset" + e.length > ?2
+        ORDER BY e."offset"
+        """, row => new Extent(row.GetInt64(0), row.GetInt64(1), ChunkAddress.Read(row, 4), row.GetInt64(2), row.IsDBNull(3) ? null : row.GetString(3)),
         blobId, start, end);
 
     public static void AddExtent(this WriteDb db, long blobId, Extent extent) => db.Execute(
@@ -236,7 +238,7 @@ internal static class BlobRepository
     }
 
     /// <summary>Clears a range, keeps what lies outside it, and optionally puts new content there.</summary>
-    public static void OverwritePages(this WriteDb db, long blobId, long start, long length, string? chunkId)
+    public static void OverwritePages(this WriteDb db, long blobId, long start, long length, ChunkAddress? chunk)
     {
         var end = start + length;
         var touched = db.Extents(blobId, start, end);
@@ -247,8 +249,8 @@ internal static class BlobRepository
                 db.AddExtent(blobId, rest);
         }
 
-        if (chunkId is not null)
-            db.AddExtent(blobId, new Extent(start, length, chunkId, 0, null));
+        if (chunk is not null)
+            db.AddExtent(blobId, new Extent(start, length, chunk, 0, null));
         db.ReleaseChunks(touched.Select(extent => extent.ChunkId));
     }
 
@@ -268,8 +270,11 @@ internal static class BlobRepository
 
     /// <summary>Staged blocks in the order they were uploaded.</summary>
     public static List<StagedBlock> Blocks(this Db db, long containerId, string blobName) => db.Query(
-        "SELECT block_id, length, chunk_id FROM blocks WHERE container_id = ?1 AND blob_name = ?2 ORDER BY sequence",
-        row => new StagedBlock(KeyCodec.Read(row, 0), row.GetInt64(1), row.GetString(2)), containerId, db.Key(blobName));
+        """
+        SELECT b.block_id, b.length, c.id, c.place_id, c.object_key FROM blocks b JOIN chunks c ON c.id = b.chunk_id
+        WHERE b.container_id = ?1 AND b.blob_name = ?2 ORDER BY b.sequence
+        """,
+        row => new StagedBlock(KeyCodec.Read(row, 0), row.GetInt64(1), ChunkAddress.Read(row, 2)), containerId, db.Key(blobName));
 
     /// <param name="db">The running transaction.</param>
     /// <param name="containerId">Container of the blob.</param>
@@ -330,6 +335,9 @@ internal static class BlobRepository
     }
 }
 
-public sealed record StagedBlock(string Id, long Length, string ChunkId);
+public sealed record StagedBlock(string Id, long Length, ChunkAddress Chunk)
+{
+    public string ChunkId => Chunk.Id;
+}
 
 internal sealed record TaggedBlob(long Id, string Container, string Name, Dictionary<string, string> Tags);

@@ -73,7 +73,7 @@ public sealed partial class BlobProtocol
             db.AddExtent(row.Id, extent);
     }
 
-    private static IReadOnlyList<Extent> WholeChunk(NewChunk chunk) => chunk.Id is null ? [] : [new Extent(0, chunk.Length, chunk.Id, 0, null)];
+    private static IReadOnlyList<Extent> WholeChunk(NewChunk chunk) => chunk.Address is null ? [] : [new Extent(0, chunk.Length, chunk.Address, 0, null)];
 
     private sealed record NewBlob(
         string Type, long Length, BlobHeaders Headers, Dictionary<string, string> Metadata, Dictionary<string, string> Tags, BlobState State)
@@ -86,7 +86,7 @@ public sealed partial class BlobProtocol
     private async Task PutBlockBlob(StorageRequest request, Grant grant)
     {
         var template = NewBlob.FromRequest(request, BlobTypes.Block, BlobHeaders.FromUpload(request));
-        var chunk = await ReceiveAsync(request, MaxPutBlob, BodyChecksums.Md5Header, "x-ms-blob-content-md5");
+        var chunk = await ReceiveAsync(request, ContentKind.Whole, MaxPutBlob,BodyChecksums.Md5Header, "x-ms-blob-content-md5");
         var md5 = Convert.ToBase64String(chunk.Md5);
         var blob = template with { Length = chunk.Length, Headers = template.Headers with { ContentMd5 = md5 } };
         var retention = await RetentionAsync(request);
@@ -137,7 +137,7 @@ public sealed partial class BlobProtocol
                 throw new StorageException(400, "InvalidBlobOrBlock", "The specified blob or block content is invalid. All block ids of a blob need the same length.");
             if (db.BlockCount(container.Id, name) >= MaxStagedBlocks)
                 throw new StorageException(409, "BlockCountExceedsLimit", "The uncommitted block count cannot exceed the maximum limit of 100,000 blocks.");
-            db.StageBlock(container.Id, name, new StagedBlock(id, chunk.Length, chunk.Id!), storage.NextTick(), request.Now);
+            db.StageBlock(container.Id, name, new StagedBlock(id, chunk.Length, chunk.Address!), storage.NextTick(), request.Now);
             return true;
         });
         request.Http.Response.StatusCode = 201;
@@ -175,7 +175,7 @@ public sealed partial class BlobProtocol
         var committed = new Dictionary<string, Extent>(StringComparer.Ordinal);
         foreach (var extent in current.Where(extent => extent.BlockId is not null))
             committed.TryAdd(extent.BlockId!, extent);
-        var uncommitted = staged.ToDictionary(block => block.Id, block => new Extent(0, block.Length, block.ChunkId, 0, block.Id), StringComparer.Ordinal);
+        var uncommitted = staged.ToDictionary(block => block.Id, block => new Extent(0, block.Length, block.Chunk, 0, block.Id), StringComparer.Ordinal);
 
         var extents = new List<Extent>(wanted.Count);
         long offset = 0;
@@ -208,7 +208,7 @@ public sealed partial class BlobProtocol
                 throw new StorageException(412, "MaxBlobSizeConditionNotMet", "The max blob size condition specified was not met.");
             if (blob.State.AppendedBlocks >= MaxCommittedBlocks)
                 throw new StorageException(409, "BlockCountExceedsLimit", "The committed block count cannot exceed the maximum limit of 50,000 blocks.");
-            db.AddExtent(blob.Id, new Extent(blob.Length, chunk.Length, chunk.Id!, 0, null));
+            db.AddExtent(blob.Id, new Extent(blob.Length, chunk.Length, chunk.Address!, 0, null));
             var row = db.SaveBlob(Touch(blob, request) with
             {
                 Length = blob.Length + chunk.Length,
@@ -244,8 +244,10 @@ public sealed partial class BlobProtocol
     private async Task<NewChunk> ReceiveBlockAsync(StorageRequest request, Grant grant, long maxLength)
     {
         var fromUrl = request.Header("x-ms-copy-source") is not null;
-        var chunk = fromUrl ? await ReceiveFromUrlAsync(request, grant, maxLength) : await ReceiveAsync(request, maxLength, BodyChecksums.Md5Header);
-        return chunk.Id is not null ? chunk : throw StorageException.InvalidHeader("Content-Length", "0");
+        var chunk = fromUrl
+            ? await ReceiveFromUrlAsync(request, grant, maxLength)
+            : await ReceiveAsync(request, ContentKind.Part, maxLength, BodyChecksums.Md5Header);
+        return chunk.Address is not null ? chunk : throw StorageException.InvalidHeader("Content-Length", "0");
     }
 
     private BlobRow NewVersion(Target target, StorageRequest request, NewBlob blob) => new(

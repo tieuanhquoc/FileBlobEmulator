@@ -52,7 +52,11 @@ export function toProblem(error: unknown): Problem {
     if (status === 503) {
         return {
             title: "Storage is not available",
-            text: "The server cannot reach its database or its content store. Nothing was changed. Try again in a moment.",
+            // Without a code it comes from the server's own routes, which say what is wrong.
+            text:
+                error instanceof RequestError && !code && message
+                    ? message
+                    : "The server cannot reach its database or its content store. Nothing was changed. Try again in a moment.",
             status,
         };
     }

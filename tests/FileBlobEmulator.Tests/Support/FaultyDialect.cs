@@ -1,4 +1,5 @@
 using System.Data.Common;
+using FileBlobEmulator.Storage.Content;
 using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Tests.Support;
@@ -34,7 +35,7 @@ public sealed class FaultyDialect(SqlDialect inner) : SqlDialect
     public override DatabaseState Inspect() => inner.Inspect();
     // PrepareSchema of the inner dialect uses its own.
     protected override IReadOnlyDictionary<string, string> TypeNames => throw new NotSupportedException();
-    public override void PrepareSchema(long version) => inner.PrepareSchema(version);
+    public override void PrepareSchema(long version, S3Options? content) => inner.PrepareSchema(version, content);
     public override string ReturningId(string insert) => inner.ReturningId(insert);
     public override DbParameter Parameter(int number, object? value) => inner.Parameter(number, value);
     protected override string Rewrite(string sql) => inner.Translate(sql);

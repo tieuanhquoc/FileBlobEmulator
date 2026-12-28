@@ -10,7 +10,9 @@ namespace FileBlobEmulator.Tests.Storage;
 
 /// <summary>
 /// Fixtures/store-version-1.zip was written on 2026-12-24 by the server of commit 56535fe, the only release with
-/// schema version 1, and store-version-2.zip on 2026-12-25 by the server of commit e49753c, with the same content. They
+/// schema version 1, store-version-2.zip on 2026-12-25 by the server of commit e49753c, and store-version-3.zip on
+/// 2026-12-28 by the server of commit 4ebb27e, all with the same content. store-version-3-s3.zip is from that server too,
+/// with the objects of the bucket in the folder objects. They
 /// are not generated here, because then they would show what the current code believes those versions looked like.
 /// </summary>
 public sealed class UpgradeTests
@@ -18,6 +20,7 @@ public sealed class UpgradeTests
     [Theory]
     [InlineData("store-version-1.zip")]
     [InlineData("store-version-2.zip")]
+    [InlineData("store-version-3.zip")]
     public async Task A_store_of_an_older_version_opens_with_everything_in_it(string fixture)
     {
         Assert.SkipUnless(TestDatabase.IsLocal && !TestContent.IsS3, "The stores were written with files and SQLite.");
@@ -34,6 +37,40 @@ public sealed class UpgradeTests
         await ChangeAsync(server);
         await server.StopAsync();
         await StoreCheck.IsConsistentAsync(server);
+    }
+
+    /// <summary>Version 4 stores where each object is. Older objects stay where they are, and are deleted there.</summary>
+    [Fact]
+    public async Task A_store_of_an_older_version_in_S3_opens_with_everything_in_it()
+    {
+        Assert.SkipUnless(TestDatabase.IsLocal && TestContent.IsS3, "The store was written with S3 and SQLite.");
+        await using var server = await EmulatorProcess.CreateAsync();
+        var content = (S3Content)server.Content;
+        await ZipFile.ExtractToDirectoryAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "store-version-3-s3.zip"), server.DataRoot);
+        var objects = Path.Combine(server.DataRoot, "objects");
+        foreach (var path in Directory.GetFiles(objects, "*", SearchOption.AllDirectories))
+            await content.PutFileAsync(Path.GetRelativePath(objects, path), path);
+        // The old server ended before it could delete this.
+        const string released = "0123456789abcdef0123456789abcdef";
+        await content.PutAsync("chunks/" + released, "released");
+        server.Database.Run($"INSERT INTO pending_deletes(chunk_id) VALUES('{released}')");
+
+        await server.StartAgainAsync();
+        await CheckBlobsAsync(server);
+        await CheckQueueAndTableAsync(server);
+        var (exitCode, output) = await server.VerifyAsync();
+        Assert.True(exitCode == 0, output);
+        await server.StopAsync();
+        await StoreCheck.IsConsistentAsync(server);
+        Assert.All(await content.KeysAsync(), key => Assert.StartsWith("chunks/", key, StringComparison.Ordinal));
+
+        await server.StartAgainAsync();
+        await ChangeAsync(server);
+        await server.StopAsync();
+        await StoreCheck.IsConsistentAsync(server);
+        Assert.Single(await content.KeysAsync(), key => key.StartsWith("old/dir/tiếng Việt.txt~", StringComparison.Ordinal));
+        (exitCode, output) = await server.VerifyAsync();
+        Assert.True(exitCode == 0, output);
     }
 
     private static async Task CheckBlobsAsync(EmulatorProcess server)

@@ -33,19 +33,19 @@ public sealed partial class ShareProtocol
             throw StorageException.InvalidHeader("x-ms-type", type);
         var length = FileLength(request) ?? throw StorageException.MissingHeader("x-ms-content-length");
         // Newer clients send small files along. Older ones always write the content afterwards.
-        var chunk = await storage.ReceiveAsync(request, Math.Min(MaxRange, length), BodyChecksums.Md5Header);
+        var chunk = await storage.ReceiveAsync(request, ContentKind.Part, Math.Min(MaxRange, length),BodyChecksums.Md5Header);
         var id = storage.NextTick();
         var saved = await storage.CommitAsync(chunk, db =>
         {
             var target = OpenForCreate(db, request, grant, ignoreReadOnly: false);
             RequireSpace(db, target, length);
             var item = SaveNew(db, request, target, id, length, ItemHeaders.ForNew(db, request, target.Parent, false));
-            if (chunk.Id is not null)
-                db.AddFileExtent(item, new Extent(0, chunk.Length, chunk.Id, 0, null));
+            if (chunk.Address is not null)
+                db.AddFileExtent(item, new Extent(0, chunk.Length, chunk.Address, 0, null));
             return item;
         });
         WriteItem(request, saved, 201);
-        if (chunk.Id is not null)
+        if (chunk.Address is not null)
             request.Http.Response.Headers.ContentMD5 = Convert.ToBase64String(chunk.Md5);
     }
 
@@ -145,7 +145,7 @@ public sealed partial class ShareProtocol
 
         var chunk = clearing ? NoContent
             : fromUrl ? await CopyRangeAsync(request, grant)
-            : await storage.ReceiveAsync(request, MaxRange, BodyChecksums.Md5Header);
+            : await storage.ReceiveAsync(request, ContentKind.Part, MaxRange, BodyChecksums.Md5Header);
         var saved = await storage.CommitAsync(chunk, db =>
         {
             if (!clearing && chunk.Length != length)
@@ -154,7 +154,7 @@ public sealed partial class ShareProtocol
             RequireWritable(item);
             if (last >= item.Length)
                 throw InvalidRange();
-            db.OverwriteRange(item, range.Start, length, chunk.Id);
+            db.OverwriteRange(item, range.Start, length, chunk.Address);
             return db.SaveItem(Touch(item, request) with
             {
                 State = item.State with { LastWritten = ItemHeaders.LastWritten(request, item), Changed = request.Now }
@@ -382,7 +382,7 @@ public sealed partial class ShareProtocol
         var content = source.Service == ServiceKind.Blob
             ? (await BlobProtocol.OpenSourceContentAsync(storage, request, source, range)).Content
             : (await OpenFileAsync(request, db => FindSourceFile(db, request, source), range)).Content;
-        return await storage.StoreCopyAsync(request, content, MaxRange);
+        return await storage.StoreCopyAsync(request, ContentKind.Part, content, MaxRange);
     }
 
     private Task<(ItemRow Item, BlobContentStream Content)> OpenFileAsync(StorageRequest request, Func<Db, ItemRow> find, ByteRange? range) =>

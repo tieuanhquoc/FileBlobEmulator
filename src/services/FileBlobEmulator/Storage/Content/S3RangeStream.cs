@@ -6,7 +6,7 @@ namespace FileBlobEmulator.Storage.Content;
 /// Reads a range of an object. When the connection breaks on the way, it continues at the same position. That is safe
 /// because objects are never changed.
 /// </summary>
-internal sealed class S3RangeStream(S3Bucket bucket, string id, long offset, long length, ILogger logger) : Stream
+internal sealed class S3RangeStream(S3Bucket bucket, ChunkAddress chunk, long offset, long length, ILogger logger) : Stream
 {
     // In a row, without a single byte in between.
     private const int MaxFailures = 4;
@@ -28,14 +28,14 @@ internal sealed class S3RangeStream(S3Bucket bucket, string id, long offset, lon
     /// <summary>Sends the first request, so that a missing object is noticed before the reply has begun.</summary>
     public async Task OpenAsync(CancellationToken cancellationToken)
     {
-        var request = new GetObjectRequest { BucketName = bucket.Name, Key = bucket.KeyOf(id), ByteRange = new ByteRange(_position, _end - 1) };
+        var request = new GetObjectRequest { BucketName = bucket.Name, Key = bucket.KeyOf(chunk), ByteRange = new ByteRange(_position, _end - 1) };
         try
         {
             _response = await bucket.CallAsync((client, token) => client.GetObjectAsync(request, token), cancellationToken);
         }
         catch (Exception ex) when (S3Bucket.IsMissing(ex))
         {
-            throw new FileNotFoundException($"The content {id} is missing in {bucket.Description}.", ex);
+            throw new FileNotFoundException($"The content {chunk.Id} is missing in {bucket.Description}.", ex);
         }
     }
 
@@ -53,13 +53,13 @@ internal sealed class S3RangeStream(S3Bucket bucket, string id, long offset, lon
                 timeout.CancelAfter(StallTimeout);
                 var read = await _response!.ResponseStream.ReadAsync(buffer[..(int)Math.Min(buffer.Length, _end - _position)], timeout.Token);
                 if (read == 0)
-                    throw new EndOfStreamException($"The content {id} in {bucket.Description} ended {_end - _position} bytes too early.");
+                    throw new EndOfStreamException($"The content {chunk.Id} in {bucket.Description} ended {_end - _position} bytes too early.");
                 _position += read;
                 return read;
             }
             catch (Exception ex) when (failures < MaxFailures && !cancellationToken.IsCancellationRequested && ex is not FileNotFoundException)
             {
-                logger.LogWarning("Reading {Id} broke at byte {Position}, continuing there: {Message}", id, _position, ex.Message);
+                logger.LogWarning("Reading {Id} broke at byte {Position}, continuing there: {Message}", chunk.Id, _position, ex.Message);
                 Close(ref _response);
                 await Task.Delay(RetryDelay * failures, cancellationToken);
             }

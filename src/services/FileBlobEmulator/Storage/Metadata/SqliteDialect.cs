@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Globalization;
+using FileBlobEmulator.Storage.Content;
 using Microsoft.Data.Sqlite;
 
 namespace FileBlobEmulator.Storage.Metadata;
@@ -57,7 +58,7 @@ public sealed class SqliteDialect(string path) : SqlDialect
             Ask(connection, "SELECT 1 FROM chunks LIMIT 1") is not null);
     }
 
-    public override void PrepareSchema(long version)
+    public override void PrepareSchema(long version, S3Options? content)
     {
         if (version > Schema.Version)
             throw Unsupported(version);
@@ -74,10 +75,13 @@ public sealed class SqliteDialect(string path) : SqlDialect
         [
             .. version < 1 ? SqliteSchema.Version1 : [],
             .. version < 2 ? SqliteSchema.ToVersion2 : [],
-            .. Schema.ToVersion3
+            .. version < 3 ? Schema.ToVersion3 : [],
+            .. Schema.ToVersion4
         ];
         foreach (var statement in statements)
             Run(connection, WithTypes(statement));
+        if (version > 0 && content is not null)
+            SavePlace(connection, content);
         SaveVersion(connection);
         Run(connection, "COMMIT");
     }

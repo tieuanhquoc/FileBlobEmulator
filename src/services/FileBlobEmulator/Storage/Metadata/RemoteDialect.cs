@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
+using FileBlobEmulator.Storage.Content;
 
 namespace FileBlobEmulator.Storage.Metadata;
 
@@ -78,21 +79,22 @@ public abstract class RemoteDialect : SqlDialect
         }
         catch (DbException ex) when (connection.State == ConnectionState.Open)
         {
-            throw new StoreException($"{Description} already contains tables of another program. Nothing was changed. Use an empty database.", ex);
+            throw new StoreException(
+                $"{Description} cannot be read as the metadata of a store: {ex.Message.TrimEnd('.')}. Either it already contains tables of another program, then use an empty database, or another server is upgrading it right now. Nothing was changed.", ex);
         }
     }
 
-    public override void PrepareSchema(long version)
+    public override void PrepareSchema(long version, S3Options? content)
     {
         if (version == Schema.Version)
             return;
         // Database servers are supported since version 2.
-        if (version is not (0 or 2))
+        if (version is not 0 and (< 2 or > Schema.Version))
             throw Unsupported(version);
         using var connection = Connect(forWriting: true);
         if (BeginWrite is { } begin)
             Run(connection, begin);
-        string[] statements = [.. version == 0 ? Schema.RemoteStatements : [], .. Schema.ToVersion3];
+        string[] statements = [.. version < 2 ? Schema.RemoteStatements : [], .. version < 3 ? Schema.ToVersion3 : [], .. Schema.ToVersion4];
         foreach (var statement in statements)
             CreateObject(connection, WithTypes(statement));
         if (version == 0)
@@ -100,12 +102,16 @@ public abstract class RemoteDialect : SqlDialect
             Run(connection, "DELETE FROM writer");
             Run(connection, "INSERT INTO writer VALUES(1, 0, '', 0)");
         }
+        else if (content is not null)
+        {
+            SavePlace(connection, content);
+        }
 
         SaveVersion(connection);
         Run(connection, Commit);
     }
 
-    protected virtual void CreateObject(DbConnection connection, string statement) => Run(connection, statement);
+    protected virtual void CreateObject(DbConnection connection, string statement) => Run(connection, statement, NoTimeout);
 
     protected static long Number(object? value) => Convert.ToInt64(value, CultureInfo.InvariantCulture);
 

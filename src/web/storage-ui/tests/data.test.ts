@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { type EdmType, isValid, parseKeepingNumbers, toEntity, toJson } from "@/api/entity";
-import { request, toProblem } from "@/api/problem";
+import { request, RequestError, toProblem } from "@/api/problem";
 import { parseCredentials } from "@/api/session";
 import { decodeMessage } from "@/lib/decode-message";
 import { formatAge, formatSize } from "@/lib/format";
@@ -106,6 +106,9 @@ test("sizes and ages are short", () => {
 test("problems are told in plain words", () => {
     expect(toProblem({ statusCode: 412, code: "ConditionNotMet", message: "x" }).title).toBe("It was changed meanwhile");
     expect(toProblem({ statusCode: 503 }).title).toBe("Storage is not available");
+    // The routes of the server itself explain what is wrong, the storage services only have a code.
+    expect(toProblem(new RequestError("The bucket x did not accept a request.", 503)).text).toBe("The bucket x did not accept a request.");
+    expect(toProblem(new RequestError("Server busy.", 503, "ServerBusy")).text).toContain("Nothing was changed");
     expect(toProblem({ statusCode: 400, message: "Bad filter.\nRequestId:1\nTime:2" }).text).toBe("Bad filter.");
     expect(toProblem(new Error("own words")).text).toBe("own words");
 });

@@ -15,6 +15,7 @@ import { DeleteDialog } from "@/ui/delete-dialog";
 import { Properties, Section } from "@/ui/properties";
 import { SidePanel } from "@/ui/side-panel";
 import { AccessChoice } from "./access-choice";
+import { BucketSection } from "./bucket-choice";
 import { LeaseBadge } from "./resource-list";
 import { SasDialog } from "./sas-dialog";
 
@@ -71,6 +72,7 @@ export function ContainerPanel({ name, onClose }: { name: string; onClose: () =>
                     <Section title="Public access">
                         <AccessChoice value={change.isPending ? change.variables : details.access} onChange={(access) => change.mutate(access)} isDisabled={change.isPending} />
                     </Section>
+                    <BucketSection container={name} />
                 </>
             )}
             {dialog === "sas" && <SasDialog container={name} onClose={() => setDialog(undefined)} />}

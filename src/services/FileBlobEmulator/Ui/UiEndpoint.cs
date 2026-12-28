@@ -5,6 +5,7 @@ using FileBlobEmulator.Auth;
 using FileBlobEmulator.Hosting;
 using FileBlobEmulator.Http;
 using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Content;
 using Microsoft.AspNetCore.Http.Features;
 using ContentDispositionHeaderValue = Microsoft.Net.Http.Headers.ContentDispositionHeaderValue;
 
@@ -14,7 +15,7 @@ namespace FileBlobEmulator.Ui;
 /// The port of the web page. It serves the page, signs people in, and passes their requests on to the storage services.
 /// Data takes the same way as on the other ports, only the proof of access is a session instead of a signature.
 /// </summary>
-internal sealed class UiEndpoint(StorageDispatcher dispatcher, ServerOptions options, UiSessions sessions)
+internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine storage, ServerOptions options, UiSessions sessions)
 {
     private const string ApiPrefix = "/api/";
     private const string SignedVersion = "2025-11-05";
@@ -75,6 +76,12 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, ServerOptions opt
         if (route is "sas" && HttpMethods.IsPost(http.Request.Method))
         {
             await CreateSasAsync(http);
+            return;
+        }
+
+        if (route is "buckets" && storage.Places is { } places)
+        {
+            await HandleBucketsAsync(http, places);
             return;
         }
 
@@ -214,6 +221,53 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, ServerOptions opt
     }
 
     /// <summary>
+    /// Tells and changes in which bucket the new content of a container is stored. The storage services have no request for
+    /// that, so only this page can do it.
+    /// </summary>
+    private static async Task HandleBucketsAsync(HttpContext http, ContentPlaces places)
+    {
+        try
+        {
+            if (HttpMethods.IsPost(http.Request.Method))
+            {
+                if (await ReadAsync<BucketInput>(http) is not { } input)
+                    return;
+                var bucket = string.IsNullOrEmpty(input.Bucket) ? null : input.Bucket;
+                if (bucket is not null && !IsBucketName(bucket))
+                {
+                    await RefuseAsync(http, 400, "This is not a valid name for a bucket.");
+                    return;
+                }
+
+                if (!await places.ChooseAsync(string.IsNullOrEmpty(input.Container) ? null : input.Container, bucket))
+                {
+                    await RefuseAsync(http, 404, "The container does not exist.");
+                    return;
+                }
+            }
+            else if (!HttpMethods.IsGet(http.Request.Method))
+            {
+                await RefuseAsync(http, 405, "This method is not supported here.");
+                return;
+            }
+
+            await http.Response.WriteAsJsonAsync(await places.DescribeAsync(), http.RequestAborted);
+        }
+        catch (StoreException ex)
+        {
+            await RefuseAsync(http, 409, ex.Message);
+        }
+        catch (StorageUnavailableException ex)
+        {
+            await RefuseAsync(http, 503, ex.Message);
+        }
+    }
+
+    /// <summary>The rules of AWS, and those of older buckets, which some compatible services still allow.</summary>
+    private static bool IsBucketName(string name) => name.Length is >= 3 and <= 63 && char.IsAsciiLetterOrDigit(name[0]) &&
+        char.IsAsciiLetterOrDigit(name[^1]) && name.All(letter => char.IsAsciiLetterOrDigit(letter) || letter is '.' or '-' or '_');
+
+    /// <summary>
     /// The cookie alone does not prove that the page sent a request. For a browser, all ports of one host are the same site,
     /// so a page on another port could use the session.
     /// </summary>
@@ -271,6 +325,10 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, ServerOptions opt
     }
 
     private sealed record SignIn(string? Key, string? Account);
+
+    /// <param name="Container">Missing to find out whether the bucket can be used.</param>
+    /// <param name="Bucket">Missing for the bucket of the settings.</param>
+    private sealed record BucketInput(string? Container, string? Bucket);
 
     private sealed record SasInput(string? Container, string? Blob, string? Permissions, int Hours);
 }

@@ -39,20 +39,21 @@ public sealed class WriteDb(DbConnection connection, SqlDialect dialect) : Db(co
     /// <summary>Makes a chunk that is already stored known to the database.</summary>
     public void RegisterChunk(NewChunk chunk)
     {
-        if (chunk.Id is not null)
-            Execute("INSERT INTO chunks(id, length) VALUES(?1, ?2)", chunk.Id, chunk.Length);
+        if (chunk.Address is { } address)
+            Execute("INSERT INTO chunks(id, length, place_id, object_key) VALUES(?1, ?2, ?3, ?4)", address.Id, chunk.Length, address.Place, address.Key);
     }
 
     /// <summary>
     /// Drops chunks that nothing refers to any more. Call it after removing references, in the same transaction. The
-    /// ids move to pending_deletes, so the content is also deleted when the server stops right after the commit.
+    /// addresses move to pending_deletes, so the content is also deleted when the server stops right after the commit.
     /// Foreign keys make the database itself refuse to drop a chunk that is still in use.
     /// </summary>
     public void ReleaseChunks(IEnumerable<string> candidates)
     {
         foreach (var id in candidates.Distinct(StringComparer.Ordinal))
         {
-            Execute("INSERT INTO pending_deletes(chunk_id) SELECT id FROM chunks WHERE id = ?1 AND " + ChunkReferences.None, id);
+            Execute("INSERT INTO pending_deletes(chunk_id, place_id, object_key) SELECT id, place_id, object_key FROM chunks WHERE id = ?1 AND " +
+                    ChunkReferences.None, id);
             Execute("DELETE FROM chunks WHERE id = ?1 AND " + ChunkReferences.None, id);
             HasReleased = true;
         }

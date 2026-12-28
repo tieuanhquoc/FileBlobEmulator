@@ -25,6 +25,7 @@ The server is `src/services/FileBlobEmulator`. Every request takes the same way:
 | Opening a store, `verify`, reading a store for a command | `src/services/FileBlobEmulator/Storage/` |
 | `backup`, `check-backup`, `restore` | `src/services/FileBlobEmulator/Storage/Backup/`, arguments in `Hosting/StoreCommands.cs` |
 | Content on disk and in S3, uploads, crash recovery of files | `src/services/FileBlobEmulator/Storage/Content/` |
+| Names of objects in S3, buckets of containers | `src/services/FileBlobEmulator/Storage/Content/S3ObjectNames.cs`, `src/services/FileBlobEmulator/Storage/Content/ContentPlaces.cs` |
 | Databases: writer thread, readers, one dialect per database, lock against a second server | `src/services/FileBlobEmulator/Storage/Metadata/` |
 | Database tables | `src/services/FileBlobEmulator/Storage/Metadata/Schema.cs` |
 | Blob service, one part per group of operations | `src/services/FileBlobEmulator/Blob/` |
@@ -94,8 +95,12 @@ CI runs CodeQL, a build where every warning is an error, the tests of the web pa
 - SQL is written once in the form of SQLite (`?1`, `LIMIT`) and translated by `SqlDialect`. Quote names that are keywords somewhere, such as `"key"` and `"offset"`.
 - The function given to `WriteAsync` can run twice, because a rejected batch is repeated one change at a time. It must not have effects outside the database.
 - Do not rely on the number of changed rows that a driver reports for a batch, MySQL reports 0.
+- Content is found by its whole `ChunkAddress` (id, place, key), never by the id alone. The key of an object in S3 is stored and must not be computed again, the names are only for people.
+- A bucket or prefix that a store ever used has a row in `content_places`, and old content stays there. `S3_BUCKET` and the bucket of a container only decide where new content goes.
+- A new place is claimed with `store.id` before content goes there. A place whose content is needed and whose `store.id` is missing stops the start.
 - A status 404 of S3 does not mean that an object is missing. Use `S3Bucket.IsMissing`.
 - Drivers and SDKs throw types they do not document. Around code that only calls them, catch everything instead of a list of types. An exception that leaves the writer or a reader thread ends the server. `Db.IsConnectionFailure` is the one place that tells a broken connection from a refused statement.
+- Work that can take longer than a few seconds before the writer thread runs, such as an upgrade, belongs in `WriterLease.HoldDuring`. Otherwise a second server takes this one for dead and takes over.
 - macOS resets connections when more than 128 wait on one port, also for Docker ports. Test clients share a transport with a limit, see `ClientDefaults`.
 - There are two Dockerfiles. The one in the repo root is published, the one next to the project is the IDE template.
 - The server serves the copy of the web page in its output folder. After a change run `pnpm build`, then `dotnet build`, or use `pnpm dev`. `test:e2e` needs both builds too.

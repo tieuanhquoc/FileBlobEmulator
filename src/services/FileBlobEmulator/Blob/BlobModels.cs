@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
+using FileBlobEmulator.Storage.Content;
 using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Blob;
@@ -128,7 +129,10 @@ public sealed record ContainerRow(
     public string? DeletedVersion => Expires is null ? null : Name[(Name.IndexOf(DeletedSeparator, StringComparison.Ordinal) + 1)..];
 
     /// <summary>What the client calls it. <see cref="Name"/> is the key it is stored under.</summary>
-    public string DisplayName => Expires is null ? Name : Name[..Name.IndexOf(DeletedSeparator, StringComparison.Ordinal)];
+    public string DisplayName => Expires is null ? Name : OriginalName(Name);
+
+    /// <summary>Undoes <see cref="DeletedName(string, long)"/>.</summary>
+    public static string OriginalName(string deletedName) => deletedName[..deletedName.IndexOf(DeletedSeparator, StringComparison.Ordinal)];
 
     public DateTimeOffset Deleted => new(long.Parse(DeletedVersion!, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture), TimeSpan.Zero);
 
@@ -188,10 +192,11 @@ public sealed record BlobRow(
         : throw new StorageException(409, "InvalidBlobType", "The blob type is invalid for this operation.");
 }
 
-/// <summary>A piece of blob content inside a chunk file.</summary>
-public sealed record Extent(long Offset, long Length, string ChunkId, long ChunkOffset, string? BlockId)
+/// <summary>A piece of blob content inside a chunk.</summary>
+public sealed record Extent(long Offset, long Length, ChunkAddress Chunk, long ChunkOffset, string? BlockId)
 {
     public long End => Offset + Length;
+    public string ChunkId => Chunk.Id;
 
     /// <summary>What is left of the extent when a range is overwritten: nothing, or a part on one or both sides.</summary>
     public IEnumerable<Extent> Outside(long start, long end)
@@ -201,7 +206,7 @@ public sealed record Extent(long Offset, long Length, string ChunkId, long Chunk
         if (End > end)
         {
             var from = Math.Max(Offset, end);
-            yield return new Extent(from, End - from, ChunkId, ChunkOffset + from - Offset, null);
+            yield return new Extent(from, End - from, Chunk, ChunkOffset + from - Offset, null);
         }
     }
 }

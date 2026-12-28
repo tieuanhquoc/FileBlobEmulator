@@ -6,7 +6,10 @@ namespace FileBlobEmulator.Storage.Metadata;
 internal static class Schema
 {
     /// <summary>Raise this when a table changes, and add the migration of every dialect next to it.</summary>
-    public const long Version = 3;
+    public const long Version = 4;
+
+    /// <summary>The version that added content_places.</summary>
+    public const long FirstWithPlaces = 4;
 
     /// <summary>
     /// Snapshot value of a base blob. It sorts after every timestamp, so a listing in key order returns the
@@ -200,6 +203,24 @@ internal static class Schema
           PRIMARY KEY(share_id, id),
           FOREIGN KEY(share_id) REFERENCES shares(id))
         """
+    ];
+
+    /// <summary>
+    /// Where each piece of content is in S3, see <see cref="Content.ContentPlaces"/>. A store in files leaves all of this
+    /// empty. Like <see cref="ToVersion3"/>, every statement has to work a second time.
+    /// </summary>
+    public static readonly string[] ToVersion4 =
+    [
+        "{create} content_places(id {identity}, bucket {text} NOT NULL, prefix {text} NOT NULL)",
+        "ALTER TABLE chunks ADD place_id {int}",
+        "ALTER TABLE chunks ADD object_key {text}",
+        // The start asks which places have content. Without it, a place that has none would mean reading all chunks.
+        "CREATE INDEX chunks_by_place ON chunks(place_id)",
+        // The row in chunks is gone when the content is deleted.
+        "ALTER TABLE pending_deletes ADD place_id {int}",
+        "ALTER TABLE pending_deletes ADD object_key {text}",
+        // Where new content of the container goes. Empty for the bucket of the settings.
+        "ALTER TABLE containers ADD place_id {int}"
     ];
 }
 

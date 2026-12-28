@@ -40,17 +40,17 @@ public sealed partial class BlobProtocol
 
         var saved = await CommitAsync(chunk, db =>
         {
-            if (chunk.Id is not null && chunk.Length != length)
+            if (chunk.Address is not null && chunk.Length != length)
                 throw InvalidPageRange();
             var blob = OpenForWrite(db, request).Blob.Require(BlobTypes.Page);
             CheckSequenceNumber(request, blob.State.SequenceNumber);
             if (last >= blob.Length)
                 throw InvalidPageRange();
-            db.OverwritePages(blob.Id, range.Start, length, chunk.Id);
+            db.OverwritePages(blob.Id, range.Start, length, chunk.Address);
             return db.SaveBlob(Touch(blob, request));
         });
         WriteCreated(request, saved);
-        if (chunk.Id is not null)
+        if (chunk.Address is not null)
             WriteChecksums(request, chunk);
     }
 

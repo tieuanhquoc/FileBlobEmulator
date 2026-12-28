@@ -3,6 +3,7 @@ using System.Text;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Blob;
 using FileBlobEmulator.Http;
+using FileBlobEmulator.Storage.Content;
 using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Share;
@@ -141,12 +142,13 @@ internal static class ShareRepository
     public static List<Extent> FileExtents(this Db db, ItemRow row, long start = 0, long end = long.MaxValue) => db.Query(
         // The extent that begins before the range can still reach into it.
         """
-        SELECT "offset", length, chunk_id, chunk_offset FROM share_extents
-        WHERE share_id = ?1 AND item_id = ?2 AND "offset" < ?4
-          AND "offset" >= COALESCE((SELECT MAX("offset") FROM share_extents WHERE share_id = ?1 AND item_id = ?2 AND "offset" <= ?3), 0)
-          AND "offset" + length > ?3
-        ORDER BY "offset"
-        """, extent => new Extent(extent.GetInt64(0), extent.GetInt64(1), extent.GetString(2), extent.GetInt64(3), null),
+        SELECT e."offset", e.length, e.chunk_offset, c.id, c.place_id, c.object_key
+        FROM share_extents e JOIN chunks c ON c.id = e.chunk_id
+        WHERE e.share_id = ?1 AND e.item_id = ?2 AND e."offset" < ?4
+          AND e."offset" >= COALESCE((SELECT MAX("offset") FROM share_extents WHERE share_id = ?1 AND item_id = ?2 AND "offset" <= ?3), 0)
+          AND e."offset" + e.length > ?3
+        ORDER BY e."offset"
+        """, extent => new Extent(extent.GetInt64(0), extent.GetInt64(1), ChunkAddress.Read(extent, 3), extent.GetInt64(2), null),
         row.ShareId, row.Id, start, end);
 
     public static void AddFileExtent(this WriteDb db, ItemRow row, Extent extent) => db.Execute(
@@ -155,7 +157,7 @@ internal static class ShareRepository
         """, row.ShareId, row.Id, extent.Offset, extent.Length, extent.ChunkId, extent.ChunkOffset);
 
     /// <summary>Clears a range, keeps what lies outside it, and optionally puts new content there.</summary>
-    public static void OverwriteRange(this WriteDb db, ItemRow row, long start, long length, string? chunkId)
+    public static void OverwriteRange(this WriteDb db, ItemRow row, long start, long length, ChunkAddress? chunk)
     {
         var end = length == long.MaxValue ? long.MaxValue : start + length;
         var touched = db.FileExtents(row, start, end);
@@ -166,8 +168,8 @@ internal static class ShareRepository
                 db.AddFileExtent(row, rest);
         }
 
-        if (chunkId is not null)
-            db.AddFileExtent(row, new Extent(start, length, chunkId, 0, null));
+        if (chunk is not null)
+            db.AddFileExtent(row, new Extent(start, length, chunk, 0, null));
         db.ReleaseChunks(touched.Select(extent => extent.ChunkId));
     }
 

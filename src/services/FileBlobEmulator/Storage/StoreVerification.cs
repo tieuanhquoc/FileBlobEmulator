@@ -28,23 +28,28 @@ internal sealed class StoreVerification(StoreReader store, ILogger logger)
     {
         await store.CheckAsync();
         // Reading the metadata before and after the listing tells real differences from changes that happen meanwhile.
-        var before = store.Read(ReadKnown);
-        var stored = new Dictionary<string, StoredContent>(StringComparer.Ordinal);
+        // Compared with the whole address. The same id at another place would not be found by the server.
+        var before = store.ReadAddresses(ReadKnown);
+        var stored = new Dictionary<ChunkAddress, StoredContent>();
         await foreach (var item in store.Content.ListAsync())
-            stored[item.Id] = item;
-        var after = store.Read(ReadKnown);
+        {
+            if (!item.IsInOtherStore || before.Contains(item.Chunk))
+                stored[item.Chunk] = item;
+        }
+
+        var after = store.ReadAddresses(ReadKnown);
 
         var needed = before.Chunks.Where(chunk => after.Chunks.ContainsKey(chunk.Key)).ToList();
-        var missing = needed.Where(chunk => !stored.ContainsKey(chunk.Key)).Select(chunk => chunk.Key).ToList();
-        var damaged = needed.Where(chunk => stored.TryGetValue(chunk.Key, out var item) && item.Length != chunk.Value).Select(chunk => chunk.Key).ToList();
-        var unknown = stored.Values.Where(item => !before.Contains(item.Id) && !after.Contains(item.Id)).ToList();
+        var missing = needed.Where(chunk => !stored.ContainsKey(chunk.Key)).Select(chunk => chunk.Key.Id).ToList();
+        var damaged = needed.Where(chunk => stored.TryGetValue(chunk.Key, out var item) && item.Length != chunk.Value).Select(chunk => chunk.Key.Id).ToList();
+        var unknown = stored.Values.Where(item => !before.Contains(item.Chunk) && !after.Contains(item.Chunk)).ToList();
         var unused = unknown.Where(item => item.WrittenAt < DateTime.UtcNow - MinAge).ToList();
 
         logger.LogInformation("{Count} pieces of content, {Bytes} bytes in {Place}", stored.Count, stored.Values.Sum(item => item.Length), store.Content.Description);
         store.ReportLost("missing", missing);
         store.ReportLost("not as long as they should be", damaged);
         foreach (var item in unused.Take(StoreReader.MaxReported))
-            logger.LogWarning("Unused: {Id}, {Bytes} bytes, written {Time:u}", item.Id, item.Length, item.WrittenAt);
+            logger.LogWarning("Unused: {Id}, {Bytes} bytes, written {Time:u}", item.Chunk.Key ?? item.Chunk.Id, item.Length, item.WrittenAt);
         logger.LogInformation(
             "{Missing} missing, {Damaged} with a wrong length, {Unused} unused with {Bytes} bytes, {Recent} without metadata but younger than a day. Nothing was changed",
             missing.Count, damaged.Count, unused.Count, unused.Sum(item => item.Length), unknown.Count - unused.Count);
@@ -52,12 +57,12 @@ internal sealed class StoreVerification(StoreReader store, ILogger logger)
     }
 
     private static Known ReadKnown(Db db) => new(
-        db.Query("SELECT id, length FROM chunks", row => (Id: row.GetString(0), Length: row.GetInt64(1)))
-            .ToDictionary(chunk => chunk.Id, chunk => chunk.Length, StringComparer.Ordinal),
-        db.Query("SELECT chunk_id FROM pending_deletes", row => row.GetString(0)).ToHashSet(StringComparer.Ordinal));
+        db.Query("SELECT id, place_id, object_key, length FROM chunks", row => (Address: ChunkAddress.Read(row, 0), Length: row.GetInt64(3)))
+            .ToDictionary(chunk => chunk.Address, chunk => chunk.Length),
+        db.Query("SELECT chunk_id, place_id, object_key FROM pending_deletes", row => ChunkAddress.Read(row, 0)).ToHashSet());
 
-    private sealed record Known(Dictionary<string, long> Chunks, HashSet<string> Released)
+    private sealed record Known(Dictionary<ChunkAddress, long> Chunks, HashSet<ChunkAddress> Released)
     {
-        public bool Contains(string id) => Chunks.ContainsKey(id) || Released.Contains(id);
+        public bool Contains(ChunkAddress chunk) => Chunks.ContainsKey(chunk) || Released.Contains(chunk);
     }
 }

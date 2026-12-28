@@ -169,6 +169,78 @@ test.describe("containers", () => {
     });
 });
 
+// Set TEST_S3_ENDPOINT and the keys of AWS as for the tests of the server, which also make the two buckets.
+test.describe("buckets", () => {
+    const endpoint = process.env["TEST_S3_ENDPOINT"];
+
+    test("are not mentioned when content is on disk", async ({ storage: page, server }) => {
+        const name = await server.newContainer();
+        await page.goto(`${server.url}/containers`);
+        await expect(row(page, name)).toBeVisible();
+        await expect(page.getByRole("columnheader", { name: "Bucket" })).toHaveCount(0);
+        await page.getByRole("main").getByRole("button", { name: "New container" }).first().click();
+        await expect(page.getByRole("dialog").getByLabel("Name")).toBeVisible();
+        await expect(page.getByLabel("Bucket")).toHaveCount(0);
+    });
+
+    test("can be chosen for a container", async ({ page }) => {
+        test.skip(!endpoint, "There is no S3 to test with.");
+        const [usual, other] = ["fbe-test", "fbe-test-2"];
+        const own = new StorageServer();
+        await own.start({ CONTENT_STORE: "s3", S3_ENDPOINT: endpoint!, S3_BUCKET: usual, S3_PREFIX: `ui-${Date.now()}` });
+        try {
+            await signIn(page, own);
+            await page.getByRole("main").getByRole("button", { name: "New container" }).first().click();
+            const dialog = page.getByRole("dialog");
+            await dialog.getByLabel("Name").fill("project-a");
+            await dialog.getByLabel("Bucket").fill("no-such-bucket-here");
+            await dialog.getByRole("button", { name: "Create container" }).click();
+            await expect(dialog.getByRole("alert")).toContainText("no-such-bucket-here");
+            // Nothing was made, so the same name can be used again.
+            await dialog.getByLabel("Bucket").fill(other);
+            await dialog.getByRole("button", { name: "Create container" }).click();
+            await expect(page.getByRole("heading", { name: "project-a", level: 1 })).toBeVisible();
+
+            await page.getByRole("button", { name: "Details" }).click();
+            const panel = page.getByRole("complementary", { name: "Container details" });
+            const field = panel.getByLabel("Bucket");
+            await expect(field).toHaveValue(other);
+            await expect(panel.locator("datalist option")).toHaveCount(2);
+            const save = panel.getByRole("button", { name: "Save bucket" });
+            await expect(save).toBeDisabled();
+            await field.fill("Not/Allowed");
+            await save.click();
+            await expect(panel.getByText("not a valid name")).toBeVisible();
+            await expect(field).toHaveAttribute("aria-invalid", "true");
+            await own.putBlob("project-a", "a.txt", "in the other bucket");
+            await field.fill("");
+            await field.press("Enter");
+            await expect(page.getByText(`New files go to ${usual}`)).toBeVisible();
+            await expect(save).toBeDisabled();
+            await own.putBlob("project-a", "b.txt", "in the usual bucket");
+            expect(await own.readBlob("project-a", "a.txt")).toBe("in the other bucket");
+
+            await field.fill(other);
+            await save.click();
+            await expect(page.getByText(`New files go to ${other}`)).toBeVisible();
+            // Its name means the same as an empty field.
+            await field.fill(usual);
+            await save.click();
+            await expect(field).toHaveValue("");
+            await expect(save).toBeDisabled();
+            await field.fill(other);
+            await save.click();
+            await expect(save).toBeDisabled();
+            await own.newContainer();
+            await page.goto(`${own.url}/containers`);
+            await expect(row(page, "project-a").getByText(other, { exact: true })).toBeVisible();
+            await expect(page.getByRole("row").filter({ hasText: "c-" }).getByText(usual, { exact: true })).toBeVisible();
+        } finally {
+            await own.stop();
+        }
+    });
+});
+
 test.describe("blobs", () => {
     test("walks through folders and finds by start of name", async ({ storage: page, server }) => {
         const name = await server.newContainer();
