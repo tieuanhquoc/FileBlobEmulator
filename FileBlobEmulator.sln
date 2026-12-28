@@ -12,7 +12,7 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "services", "services", "{98
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tools", "tools", "{07C2787E-EAC7-C090-1BA3-A61EC2A24D84}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AzuriteImporter", "src\tools\AzuriteImporter\AzuriteImporter.csproj", "{92950697-A91D-4D5B-8165-23E9D173F7AF}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StorageMigrator", "src\tools\StorageMigrator\StorageMigrator.csproj", "{92950697-A91D-4D5B-8165-23E9D173F7AF}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

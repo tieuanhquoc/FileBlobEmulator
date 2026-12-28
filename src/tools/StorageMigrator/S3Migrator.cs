@@ -1,0 +1,178 @@
+using System.Buffers;
+using System.Globalization;
+using Amazon.Runtime;
+using Amazon.S3;
+using Amazon.S3.Model;
+using Azure.Storage.Blobs;
+using Azure.Storage.Blobs.Models;
+
+namespace StorageMigrator;
+
+/// <summary>Copies the current version of every object in S3 to a block blob. A bucket becomes a container.</summary>
+internal sealed class S3Migrator(IAmazonS3 source, string? bucket, BlobServiceClient target, MigrationReport report, Journal journal, MigrationOptions options)
+{
+    private const string MetadataPrefix = "x-amz-meta-";
+    private static readonly SearchValues<char> TagCharacters =
+        SearchValues.Create(" +-./:=_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+
+    /// <summary>Address, region and credentials come from the variables and profiles that every tool for AWS uses.</summary>
+    public static AmazonS3Client CreateClient()
+    {
+        var endpoint = Environment.GetEnvironmentVariable("AWS_ENDPOINT_URL_S3") ?? Environment.GetEnvironmentVariable("AWS_ENDPOINT_URL");
+        var config = new AmazonS3Config
+        {
+            // Other services than AWS seldom have a host name for every bucket, and may not know the newer checksums.
+            ForcePathStyle = endpoint is not null, ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED
+        };
+        if (endpoint is not null)
+        {
+            config.ServiceURL = endpoint;
+            config.AuthenticationRegion = Environment.GetEnvironmentVariable("AWS_REGION") ?? "us-east-1";
+        }
+
+        return new AmazonS3Client(config);
+    }
+
+    public async Task RunAsync()
+    {
+        var names = bucket is not null ? [bucket] : ((await source.ListBucketsAsync()).Buckets ?? []).Select(item => item.BucketName).ToList();
+        foreach (var name in names.Where(options.Includes))
+            await report.GuardAsync("bucket " + name, () => CopyBucketAsync(name));
+    }
+
+    private async Task CopyBucketAsync(string name)
+    {
+        Console.WriteLine("bucket " + name);
+        var container = options.TargetName(name);
+        if (!IsContainerName(container))
+            throw new InvalidDataException($"'{container}' is not a valid name for a container. Choose one with --include {name} --container <name>");
+        if (await IsOwnStoreAsync(name))
+            throw new InvalidDataException("it holds the content of a FileBlobEmulator, which says nothing about names. Use the commands backup and restore of that server");
+
+        var to = target.GetBlobContainerClient(container);
+        TargetContainer? copies = null;
+        if (!options.DryRun)
+        {
+            await to.CreateIfNotExistsAsync();
+            copies = await TargetContainer.OpenAsync(to, name, report, journal, options.Overwrite);
+        }
+
+        report.Count("buckets");
+        await Parallel.ForEachAsync(ObjectsAsync(name), new ParallelOptions { MaxDegreeOfParallelism = BlobMigrator.ParallelBlobs }, async (item, token) =>
+            await report.GuardAsync($"{name}/{item.Key}", () => CopyObjectAsync(item, to, copies, token)));
+        copies?.ReportMissing();
+    }
+
+    private async IAsyncEnumerable<S3Object> ObjectsAsync(string name)
+    {
+        var request = new ListObjectsV2Request { BucketName = name };
+        ListObjectsV2Response page;
+        do
+        {
+            page = await source.ListObjectsV2Async(request);
+            foreach (var item in page.S3Objects ?? [])
+            {
+                item.BucketName = name;
+                yield return item;
+            }
+
+            request.ContinuationToken = page.NextContinuationToken;
+        }
+        while (page.IsTruncated == true);
+    }
+
+    private async Task CopyObjectAsync(S3Object item, BlobContainerClient container, TargetContainer? copies, CancellationToken cancellationToken)
+    {
+        if (item.StorageClass == S3StorageClass.Glacier || item.StorageClass == S3StorageClass.DeepArchive)
+            throw new InvalidDataException($"it is in the storage class {item.StorageClass}, where nothing can be read. Restore it first");
+        if (copies is null)
+        {
+            if (!TargetContainer.KeepsName(container, item.Key))
+                throw new InvalidDataException("the name has parts such as '..' that cannot be sent in a URL");
+            // Fails for metadata and tags that cannot be copied.
+            await DescribeAsync(item, cancellationToken);
+            report.Count("blobs");
+            report.Count("bytes", item.Size ?? 0);
+            return;
+        }
+
+        // Tags do not change the ETag, and only a request for each object would tell.
+        var signature = string.Create(CultureInfo.InvariantCulture, $"{item.ETag}|{item.Size}|{item.LastModified?.ToUniversalTime():O}");
+        await copies.CopyAsync(item.Key, signature, [() => DescribeAsync(item, cancellationToken)]);
+    }
+
+    private async Task<SourceBlob> DescribeAsync(S3Object item, CancellationToken cancellationToken)
+    {
+        var head = await source.GetObjectMetadataAsync(new GetObjectMetadataRequest { BucketName = item.BucketName, Key = item.Key }, cancellationToken);
+        var headers = new BlobHttpHeaders
+        {
+            ContentType = head.Headers.ContentType, ContentEncoding = head.Headers.ContentEncoding, ContentDisposition = head.Headers.ContentDisposition,
+            CacheControl = head.Headers.CacheControl, ContentLanguage = head.Headers["Content-Language"]
+        };
+        var length = head.ContentLength;
+        return new SourceBlob(BlobType.Block, length, headers, Metadata(head), async () =>
+        {
+            var response = await source.GetObjectAsync(new GetObjectRequest { BucketName = item.BucketName, Key = item.Key, EtagToMatch = head.ETag }, cancellationToken);
+            return new CheckedStream(response.ResponseStream, length, Md5(head));
+        })
+        {
+            Tags = await TagsAsync(item, cancellationToken)
+        };
+    }
+
+    /// <summary>The ETag is the MD5 of the content, except after an upload in parts and with some kinds of encryption.</summary>
+    private static byte[]? Md5(GetObjectMetadataResponse head)
+    {
+        var etag = head.ETag?.Trim('"') ?? "";
+        var isPlain = head.ServerSideEncryptionMethod is null || head.ServerSideEncryptionMethod == ServerSideEncryptionMethod.None ||
+                      head.ServerSideEncryptionMethod == ServerSideEncryptionMethod.AES256;
+        return isPlain && etag.Length == 32 && etag.All(char.IsAsciiHexDigit) ? Convert.FromHexString(etag) : null;
+    }
+
+    /// <summary>Names of metadata in Azure follow the rules for identifiers in C#, so a hyphen becomes an underscore.</summary>
+    private static Dictionary<string, string> Metadata(GetObjectMetadataResponse head)
+    {
+        var metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in head.Metadata.Keys)
+        {
+            var name = (key.StartsWith(MetadataPrefix, StringComparison.OrdinalIgnoreCase) ? key[MetadataPrefix.Length..] : key).Replace('-', '_');
+            if (name.Length == 0 || char.IsAsciiDigit(name[0]) || !name.All(letter => char.IsAsciiLetterOrDigit(letter) || letter == '_'))
+                throw new InvalidDataException($"the metadata '{key}' has a name that Azure does not allow");
+            if (!metadata.TryAdd(name, head.Metadata[key]))
+                throw new InvalidDataException($"two names of its metadata both become '{name}'");
+        }
+
+        return metadata;
+    }
+
+    private async Task<Dictionary<string, string>> TagsAsync(S3Object item, CancellationToken cancellationToken)
+    {
+        var response = await source.GetObjectTaggingAsync(new GetObjectTaggingRequest { BucketName = item.BucketName, Key = item.Key }, cancellationToken);
+        var tags = (response.Tagging ?? []).ToDictionary(tag => tag.Key, tag => tag.Value, StringComparer.Ordinal);
+        foreach (var (key, value) in tags)
+        {
+            if (key.Length == 0 || key.AsSpan().ContainsAnyExcept(TagCharacters) || value.AsSpan().ContainsAnyExcept(TagCharacters))
+                throw new InvalidDataException($"the tag '{key}' has characters that Azure does not allow");
+        }
+
+        return tags;
+    }
+
+    private async Task<bool> IsOwnStoreAsync(string name)
+    {
+        // The server may keep its content under a prefix, always with this file beside the folder chunks.
+        await foreach (var item in ObjectsAsync(name))
+        {
+            if (!item.Key.EndsWith("/store.id", StringComparison.Ordinal) && item.Key is not "store.id")
+                continue;
+            var chunks = item.Key[..^"store.id".Length] + "chunks/";
+            if ((await source.ListObjectsV2Async(new ListObjectsV2Request { BucketName = name, Prefix = chunks, MaxKeys = 1 })).S3Objects is { Count: > 0 })
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsContainerName(string name) => name.Length is >= 3 and <= 63 && !name.StartsWith('-') && !name.EndsWith('-') &&
+        !name.Contains("--", StringComparison.Ordinal) && name.All(letter => char.IsAsciiLetterLower(letter) || char.IsAsciiDigit(letter) || letter == '-');
+}

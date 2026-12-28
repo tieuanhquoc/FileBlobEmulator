@@ -252,7 +252,7 @@ az storage blob upload-batch --destination '$web' --source ./dist
 | s3 | database server | No local disk is needed |
 | s3 | sqlite | Losing the SQLite file loses the names of all blobs, although their content is still in S3 |
 
-An existing store cannot be switched to another place. Start a second server with the new settings and copy with the [importer](#import-from-azurite), which accepts this server as the source too.
+The settings alone do not move an existing store. To move it, make a [backup](#backup-and-restore) and restore it with the new settings. Any combination can be restored into any other.
 
 ### Rules for the Bucket
 
@@ -288,10 +288,6 @@ docker exec storage dotnet FileBlobEmulator.dll verify
 
 It lists content that is missing or has the wrong length together with the blobs that use it, and ends with exit code 1 then. It also lists content older than a day that nothing refers to, which a crash during an upload can leave in S3. It does not delete anything.
 
-### Backup
-
-Stop the server, then back up the database and the bucket. With versioning on the bucket, keep old versions longer than the backups of the database. An old backup of the database refers to objects that were deleted since then, and `verify` shows which ones.
-
 ## Data Directory
 
 Used for content on disk and for SQLite.
@@ -304,12 +300,52 @@ Used for content on disk and for SQLite.
 | `quarantine/` | Files that no blob refers to after a crash. Safe to delete once nothing is missing |
 
 - Use one server per directory. A second one refuses to start.
-- To back up, stop the server and copy the whole directory. Copying only the database or only `chunks/` gives a directory the server refuses.
+- To back up, use the command [backup](#backup-and-restore), or stop the server and copy the whole directory. Copying only the database or only `chunks/` gives a directory the server refuses.
 - Blob names do not appear as file names, because copies and snapshots share content.
+
+## Backup and Restore
+
+A backup holds everything of a store: blobs with snapshots, versions and soft-deleted ones, file shares, queues with their messages and tables, with the same ETags and times. The server can keep running meanwhile.
+
+Put the settings of the server in a file, so that both commands use the same. For the container from the quick start, `storage.env` has two lines, and every other setting it uses, such as `CONTENT_STORE`, belongs there too:
+
+```
+BLOB_ACCOUNT_NAME=devstoreaccount1
+BLOB_ACCOUNT_KEY=<account key>
+```
+
+```bash
+docker run --rm --volumes-from storage --env-file storage.env -v /path/on/another/disk:/backup \
+  tieuanhquoc/fileblobemulator:latest backup /backup
+```
+
+To restore, stop the server and fill an empty volume, then start the server on that one:
+
+```bash
+docker run --rm --env-file storage.env -v storage-restored:/app/blob-data -v /path/on/another/disk:/backup \
+  tieuanhquoc/fileblobemulator:latest restore /backup
+```
+
+From source, it is `dotnet run --project src/services/FileBlobEmulator -- backup <directory>`.
+
+| Command | What it does |
+|---------|--------------|
+| `backup <directory>` | Adds a snapshot to the directory. Only content that is not there yet is copied |
+| `check-backup <directory> [name]` | Reads a snapshot, the newest one by default, and compares it with its checksums |
+| `restore <directory> [name]` | Fills an **empty** store with a snapshot, then compares metadata and content |
+
+- Exit code 0 means that everything is there. With 1, the output names what is missing or why nothing was done.
+- Keep backups on another disk or computer. They are not encrypted. The account key and the settings are not part of them.
+- A backup shows the store at one moment. When blobs are replaced all the time, it reads the metadata again until it has all content that belongs together, and gives up after 10 attempts.
+- Every directory belongs to one store. A restored store is a new one and needs a new directory.
+- The target of a restore can also be another empty directory, database or prefix of S3. A restore that is interrupted leaves the store empty, so run it again. In S3, content it had already uploaded stays behind, and `verify` lists it.
+- Soft-deleted data whose time is over by then is removed when the restored server starts.
+- When `check-backup` names damaged content, delete the file with that name in `chunks/` of the backup and run `backup` again, which copies it anew as long as the store still has it. `backup` itself only compares lengths.
+- To save space, delete the whole directory and make a new backup. A single directory in `snapshots/` can be deleted too, but its content in `chunks/` stays.
 
 ## Upgrading from Earlier Versions
 
-The first start of a version with file shares and Data Lake adds tables and columns to the database. **Earlier versions cannot open the store after that**, so back it up first, see [Data Directory](#data-directory) and [Backup](#backup).
+The first start of a version with file shares and Data Lake adds tables and columns to the database. **Earlier versions cannot open the store after that**, so back it up first. Versions without the command `backup` need a copy of the whole [data directory](#data-directory), or of the database and the bucket, while the server is stopped.
 
 Options that earlier versions ignored are refused now, for example an encryption scope. A client that sends one gets the error `UnsupportedHeader` with the name of the option.
 
@@ -325,21 +361,35 @@ The data format changed. The server does not start on a `blob-data` directory of
 
 Requests without credentials worked in earlier versions. They are refused now.
 
-## Import from Azurite
+## Migrate from Azure, Azurite or S3
 
-The importer copies blobs, snapshots, queues and tables from a running Azurite to a running FileBlobEmulator. Every blob is read back and compared.
+The migration tool copies a storage account or S3 buckets to a running FileBlobEmulator. It reads every blob and file back and compares it. The source is only read.
 
 ```bash
-export IMPORT_SOURCE="<connection string of Azurite>"
-export IMPORT_TARGET="<connection string of FileBlobEmulator>"
-dotnet run --project src/tools/AzuriteImporter
+export MIGRATION_SOURCE="<connection string, URL with a SAS, or s3://bucket>"
+export MIGRATION_TARGET="<connection string of FileBlobEmulator>"
+dotnet run --project src/tools/StorageMigrator -- --dry-run
+dotnet run --project src/tools/StorageMigrator
 ```
 
-- Blobs that Azurite can no longer read are listed as `NOT COPIED` and the rest is copied. The exit code is 2 when something is missing.
-- Data that already exists in the target is compared, not replaced. `--overwrite` replaces it.
-- Work on a copy: stop Azurite, copy its whole data directory including the database, and start Azurite on the copy. Its garbage collection runs at startup and can delete content.
-- Queue messages have to be received to be read. They are hidden for up to 10 minutes in the source, and their dequeue count goes up.
-- Not copied: leases, uncommitted blocks, service settings such as CORS, and entities with `NaN` or infinite numbers, which the .NET client cannot write. Timestamps and ETags are new.
+`--dry-run` counts everything and names what cannot be copied. `--help` lists all options.
+
+To move with only a short interruption, copy while the applications still use the source, stop them, run the same command again for what has changed, and give them the new connection string. The file `storage-migration.jsonl` in the current directory remembers what was copied. It contains names, but no keys.
+
+| Source | Copied | Not copied |
+|--------|--------|------------|
+| Azure, Azurite, FileBlobEmulator | Blobs, snapshots, tags, containers with access policies, tables, file shares with attributes and permissions, directories and access control lists of Data Lake, queues | Older versions, soft-deleted data, leases, uncommitted blocks, snapshots of shares, blobs in the archive tier, service settings such as CORS |
+| S3 | Current objects with headers, metadata and tags | Older versions, access rules, lifecycle rules, objects in Glacier |
+
+- What is not copied because of an error is listed as `NOT COPIED` and the rest continues. The exit code is 2 then.
+- Data in the target that the tool did not write is compared, not replaced. `--overwrite` replaces it. What was deleted in the source is named and kept in the target.
+- ETags, creation times of blobs and timestamps of entities are new.
+- Messages stay in the source unless `--queue-messages` is given. They have to be received to be read, which hides them for up to 10 minutes and raises their dequeue count. Stop the consumers before.
+- Entities with `NaN` or infinite numbers cannot be written by the .NET client.
+- **Azure:** reading costs egress fees, the dry run tells how many bytes it will be. A SAS needs the permissions to read, list and read tags (`rlt`), and for access control lists of Data Lake also `e`. A SAS cannot read access policies, and one for a single container not its metadata either. The tool reports that. For an account with a hierarchical namespace, add `--data-lake` if the tool says that it could not find out.
+- **Azurite:** work on a copy. Stop Azurite, copy its whole data directory including the database, and start Azurite on the copy. Its garbage collection runs at startup and can delete content. Blobs it can no longer read are listed.
+- **S3:** credentials and address come from the usual variables, such as `AWS_PROFILE` and `AWS_ENDPOINT_URL_S3`. Metadata like `my-key` becomes `my_key`, because Azure does not allow the hyphen. A bucket whose name is not valid for a container needs `--container`. Changing only the tags of an object is not noticed by a later run.
+- The tool was tested with this server, Azurite and SeaweedFS. It was **not yet tested with Azure itself or AWS**.
 
 ## Development
 

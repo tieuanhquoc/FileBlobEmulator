@@ -6,6 +6,7 @@ using FileBlobEmulator.Http;
 using FileBlobEmulator.Queue;
 using FileBlobEmulator.Share;
 using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Backup;
 using FileBlobEmulator.Table;
 using FileBlobEmulator.Ui;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -24,10 +25,10 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
-    var options = ServerOptions.FromEnvironment();
     using var loggers = new Serilog.Extensions.Logging.SerilogLoggerFactory(Log.Logger);
-    if (args is ["verify"])
-        return await StoreVerification.RunAsync(options.Storage, loggers) ? 0 : 1;
+    if (await StoreCommands.RunAsync(args, loggers) is { } exitCode)
+        return exitCode;
+    var options = ServerOptions.FromEnvironment();
 
     // Opened before the server listens, so a problem with the data stops the start instead of failing requests.
     using var replaced = new CancellationTokenSource();
@@ -47,7 +48,7 @@ try
     // Stopping because another server has taken over the store is a failure for whoever watches this process.
     return replaced.IsCancellationRequested ? 1 : 0;
 }
-catch (Exception ex) when (ex is ConfigurationException or StoreException or StorageUnavailableException)
+catch (Exception ex) when (ex is ConfigurationException or StoreException or StorageUnavailableException or BackupException)
 {
     // The message says what to do, a stack trace would only hide it.
     Log.Fatal("{Message}", ex.Message);

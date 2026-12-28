@@ -126,9 +126,34 @@ With `CONTENT_STORE=s3` and a database server the container keeps nothing itself
 
 `docker exec storage dotnet FileBlobEmulator.dll verify` compares metadata and content and changes nothing. The [README on GitHub](https://github.com/tieuanhquoc/FileBlobEmulator#s3-and-database-servers) has the details.
 
+## Backup and Restore
+
+The commands `backup`, `check-backup` and `restore` use the same settings as the server. A backup can run while the server is running, and later ones only copy what is new.
+
+Put the settings of the server in a file, so that both commands use the same. For the container from the quick start, `storage.env` has two lines, and every other setting it uses, such as `CONTENT_STORE`, belongs there too:
+
+```
+BLOB_ACCOUNT_NAME=devstoreaccount1
+BLOB_ACCOUNT_KEY=<account key>
+```
+
+```bash
+docker run --rm --volumes-from storage --env-file storage.env -v /path/on/another/disk:/backup \
+  tieuanhquoc/fileblobemulator:latest backup /backup
+```
+
+To restore, stop the server and fill an empty volume, then start the server on that one:
+
+```bash
+docker run --rm --env-file storage.env -v storage-restored:/app/blob-data -v /path/on/another/disk:/backup \
+  tieuanhquoc/fileblobemulator:latest restore /backup
+```
+
+The restored store can be of another kind, for example S3 and PostgreSQL instead of a volume. The [README on GitHub](https://github.com/tieuanhquoc/FileBlobEmulator#backup-and-restore) has the details, and describes how to [migrate from Azure, Azurite or S3](https://github.com/tieuanhquoc/FileBlobEmulator#migrate-from-azure-azurite-or-s3).
+
 ## Upgrading from Earlier Versions
 
-The first start of a version with file shares and Data Lake changes the database. **Earlier versions cannot open the store after that**, so back up the volume first.
+The first start of a version with file shares and Data Lake changes the database. **Earlier versions cannot open the store after that**, so back up the volume first. Versions without the command `backup` need a copy of the volume while the container is stopped.
 
 Options that earlier versions ignored are refused now, for example an encryption scope. A client that sends one gets the error `UnsupportedHeader` with the name of the option.
 
