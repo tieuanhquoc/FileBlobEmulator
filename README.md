@@ -22,17 +22,21 @@ It is meant for development and tests with one server. Do not expose it to the i
 
 ```bash
 docker run -d --name storage \
-  -p 127.0.0.1:10000:10000 -p 127.0.0.1:10001:10001 -p 127.0.0.1:10002:10002 \
-  -p 127.0.0.1:10003:10003 -p 127.0.0.1:10004:10004 -p 127.0.0.1:10005:10005 \
+  -p 127.0.0.1:10006:10006 \
+  -e GATEWAY_URL=http://storage.localhost:10006 \
   -e BLOB_ACCOUNT_NAME=devstoreaccount1 \
   -e BLOB_ACCOUNT_KEY=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw== \
   -v storage-data:/app/blob-data \
   tieuanhquoc/fileblobemulator:latest
 ```
 
+One port serves everything, and the host name selects the service, as in Azure. <http://storage.localhost:10006> shows the web page.
+
+`docker ps` also lists `10000-10005/tcp`. Without an arrow, these are only the ports that the image knows, and they are not reachable from your computer.
+
 ### Run from Source
 
-Needs the .NET 10 SDK, and Node 24 with corepack for the [web page](#web-page). Without the first two commands the server runs without the page. The account and the ports for this are in `src/services/FileBlobEmulator/Properties/launchSettings.json`.
+Needs the .NET 10 SDK, and Node 24 with corepack for the [web page](#web-page). Without the first two commands the server runs without the page. The account and the ports for this are in `src/services/FileBlobEmulator/Properties/launchSettings.json`. It uses [one port per service](#one-port-per-service).
 
 ```bash
 corepack pnpm --dir src/web/storage-ui install
@@ -42,24 +46,20 @@ dotnet run --project src/services/FileBlobEmulator
 
 ### Connect
 
-With the account above and the default ports, the short form works in the Azure SDKs for .NET, Python and JavaScript:
-
 ```
-UseDevelopmentStorage=true
+DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=http://<name>.blob.core.storage.localhost:10006;QueueEndpoint=http://<name>.queue.core.storage.localhost:10006;TableEndpoint=http://<name>.table.core.storage.localhost:10006;FileEndpoint=http://<name>.file.core.storage.localhost:10006;
 ```
 
-The long form works everywhere. It is needed for file shares, another account, other ports and the SDK for Go:
+This connection string works in all Azure SDKs and the Azure CLI. The *Connection* page of the web page shows it ready to copy, without the key and the file shares. The address for Data Lake is `http://<name>.dfs.core.storage.localhost:10006`.
 
-```
-DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=http://127.0.0.1:10000/<name>;QueueEndpoint=http://127.0.0.1:10001/<name>;TableEndpoint=http://127.0.0.1:10002/<name>;FileEndpoint=http://127.0.0.1:10004/<name>;
-```
+Names that end in `.localhost` lead to your own computer in every browser, on macOS and on most Linux systems. Where an application does not find them, for example on Windows or in another container, use the ports below.
 
 **.NET** (`Azure.Storage.Blobs`)
 
 ```csharp
 using Azure.Storage.Blobs;
 
-var container = new BlobContainerClient("UseDevelopmentStorage=true", "mycontainer");
+var container = new BlobContainerClient("<connection string>", "mycontainer");
 await container.CreateIfNotExistsAsync();
 await container.GetBlobClient("myblob.txt").UploadAsync(BinaryData.FromString("Hello, World!"), overwrite: true);
 ```
@@ -69,7 +69,7 @@ await container.GetBlobClient("myblob.txt").UploadAsync(BinaryData.FromString("H
 ```python
 from azure.storage.blob import ContainerClient
 
-container = ContainerClient.from_connection_string("UseDevelopmentStorage=true", "mycontainer")
+container = ContainerClient.from_connection_string("<connection string>", "mycontainer")
 if not container.exists():
     container.create_container()
 container.upload_blob("myblob.txt", "Hello, World!", overwrite=True)
@@ -80,7 +80,7 @@ container.upload_blob("myblob.txt", "Hello, World!", overwrite=True)
 ```js
 import { ContainerClient } from "@azure/storage-blob";
 
-const container = new ContainerClient("UseDevelopmentStorage=true", "mycontainer");
+const container = new ContainerClient("<connection string>", "mycontainer");
 await container.createIfNotExists();
 await container.getBlockBlobClient("myblob.txt").uploadData(Buffer.from("Hello, World!"));
 ```
@@ -92,7 +92,7 @@ The SDK for tables in JavaScript refuses plain HTTP unless it gets `{ allowInsec
 ```csharp
 using Azure.Storage.Files.Shares;
 
-var share = new ShareClient("<long form>", "myshare");
+var share = new ShareClient("<connection string>", "myshare");
 await share.CreateIfNotExistsAsync();
 var file = share.GetRootDirectoryClient().GetFileClient("myfile.txt");
 var content = BinaryData.FromString("Hello, World!").ToStream();
@@ -100,27 +100,46 @@ await file.CreateAsync(content.Length);
 await file.UploadAsync(content);
 ```
 
-Data Lake has no port of its own. Its SDKs use the address of the blob service, `http://127.0.0.1:10000/<name>`. Behind a [gateway](#one-domain-for-everything) it has a name of its own, which the SDK for Python and `az storage fs` need.
-
 **Azure CLI**
 
 ```bash
-export AZURE_STORAGE_CONNECTION_STRING="<long form>"
+export AZURE_STORAGE_CONNECTION_STRING="<connection string>"
 az storage blob list --container-name mycontainer --output table
 ```
 
-In Storage Explorer, choose *Local storage emulator*, or *Storage account or service* with the connection string.
+In Storage Explorer, choose *Storage account or service* with the connection string.
+
+### One Port per Service
+
+Applications that use `UseDevelopmentStorage=true`, or are set up for Azurite, expect every service on a port of its own. These ports are always there. Publish the ones you need, in addition to the gateway or instead of it:
+
+| Port | Service | Address |
+|------|---------|---------|
+| 10000 | Blobs and Data Lake | `http://127.0.0.1:10000/<name>` |
+| 10001 | Queues | `http://127.0.0.1:10001/<name>` |
+| 10002 | Tables | `http://127.0.0.1:10002/<name>` |
+| 10003 | Web page | `http://localhost:10003` |
+| 10004 | File shares | `http://127.0.0.1:10004/<name>` |
+| 10005 | Static website | `http://localhost:10005` |
+
+For example `-p 127.0.0.1:10000:10000 -p 127.0.0.1:10001:10001 -p 127.0.0.1:10002:10002`. Then this is enough in the SDKs for .NET, Python and JavaScript, with the account above:
+
+```
+UseDevelopmentStorage=true
+```
+
+File shares, another account and the SDK for Go need the addresses of the table in the connection string. A container in the same Docker network reaches the ports without publishing them, for example `http://storage:10000/<name>`.
 
 ## Web Page
 
 ![Blobs of a container with the preview of a JSON file](docs/images/web-page-blobs.png)
 
-Open <http://localhost:10003> and sign in with the account key or a connection string. The page shows and changes containers, blobs, queues and tables: upload and download, metadata, tags, snapshots, SAS links, messages and entities with their types.
+Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, blobs, queues and tables: upload and download, metadata, tags, snapshots, SAS links, messages and entities with their types.
 
 - The key is checked by the server and is not kept in the browser. Signing in ends when the server restarts, or after 12 hours without use.
 - The page has the rights of the account key. Publish the port only where you would also give out the key, and use HTTPS when others can listen.
 - A proxy in front of it has to pass on the `Host` header unchanged. Otherwise the server takes the requests for those of a foreign page and refuses them. See [One Domain](#one-domain-for-everything).
-- When Docker publishes the services under other ports, enter those on the *Connection* page. SAS links and copied addresses use them then.
+- Without a gateway, when Docker publishes the services under other ports, enter those on the *Connection* page. SAS links and copied addresses use them then.
 
 <details>
 <summary>A table in the dark theme</summary>
@@ -229,7 +248,7 @@ server {
 
 The gateway was tried on 2026-12-28 with the SDKs and the Azure CLI below, and with Python, JavaScript and the Azure CLI behind a small HTTPS proxy written for that. The configuration for nginx was **not tried yet**.
 
-To try it on one computer without a proxy, use `GATEWAY_URL=http://storage.localhost:10006`. Most systems resolve names that end in `.localhost` by themselves.
+The [quick start](#quick-start) uses the same on one computer, without a proxy. When the address has a port of its own, the SDK for .NET refuses `EndpointSuffix` and needs the address of every service.
 
 ## What Is Supported
 
@@ -279,7 +298,7 @@ All of this is off until you turn it on, and the server enforces it: a protected
 
 ## Static Website
 
-Files in the container `$web` are served to everyone on port 10005, with an index document and an error page:
+Files in the container `$web` are served to everyone on port 10005, or at `<account>.web.core.<domain>` of the [gateway](#one-domain-for-everything), with an index document and an error page:
 
 ```bash
 az storage blob service-properties update --static-website true --index-document index.html --404-document 404.html
