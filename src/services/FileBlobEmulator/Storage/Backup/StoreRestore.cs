@@ -67,16 +67,20 @@ internal sealed class StoreRestore(StorageEngine storage, BackupDirectory direct
         logger.LogInformation("Restored {Rows} rows and {Count} pieces of content", snapshot.Manifest.Tables.Sum(table => table.Rows), _chunks.Count);
     }
 
-    private Task CopyContentAsync(List<BackupChunk> chunks) =>
-        Parallel.ForEachAsync(chunks, new ParallelOptions { MaxDegreeOfParallelism = ParallelCopies }, async (chunk, token) =>
+    private Task CopyContentAsync(List<BackupChunk> chunks)
+    {
+        // Files do not show what they belong to.
+        var owners = storage.Places is null ? [] : ChunkOwners.Read(snapshot);
+        return Parallel.ForEachAsync(chunks, new ParallelOptions { MaxDegreeOfParallelism = ParallelCopies }, async (chunk, token) =>
         {
             // The store had lost it. Blobs that use it stay visible, and reading them fails as before.
             _chunks[chunk.Id] = chunk.Sha256 is null
-                ? new NewChunk(Guid.NewGuid().ToString("N"), chunk.Length, [], null)
-                : await CopyAsync(chunk, token);
+                ? new NewChunk(storage.Chunks.NewLostAddress(), chunk.Length, [], null)
+                : await CopyAsync(chunk, owners.GetValueOrDefault(chunk.Id, ChunkOwners.Nobody), token);
         });
+    }
 
-    private async Task<NewChunk> CopyAsync(BackupChunk chunk, CancellationToken cancellationToken)
+    private async Task<NewChunk> CopyAsync(BackupChunk chunk, ContentOwner owner, CancellationToken cancellationToken)
     {
         if (!directory.HasContent(chunk.Id, chunk.Length))
             throw Damaged(chunk.Id);
@@ -87,7 +91,7 @@ internal sealed class StoreRestore(StorageEngine storage, BackupDirectory direct
             var hashed = new CryptoStream(source, hash, CryptoStreamMode.Read);
             await using (hashed.ConfigureAwait(false))
             {
-                var stored = await storage.Chunks.WriteAsync(hashed, chunk.Length, withCrc64: false, cancellationToken);
+                var stored = await storage.Chunks.WriteAsync(owner, hashed, chunk.Length, withCrc64: false, cancellationToken);
                 if (stored.Length == chunk.Length && Convert.ToHexString(hash.Hash!).Equals(chunk.Sha256, StringComparison.Ordinal))
                     return stored;
                 await storage.Chunks.DiscardAsync(stored);
@@ -148,7 +152,7 @@ internal sealed class StoreRestore(StorageEngine storage, BackupDirectory direct
         {
             case ColumnKind.Number: arguments.Add(value.GetInt64()); break;
             case ColumnKind.Reference: arguments.Add(ids[(column.Target!, value.GetInt64())]); break;
-            case ColumnKind.Chunk: arguments.Add(_chunks[value.GetString()!].Id); break;
+            case ColumnKind.Chunk: arguments.Add(_chunks[value.GetString()!].Address?.Id); break;
             case ColumnKind.Name: arguments.Add(db.Key(value.GetString()!)); break;
             case ColumnKind.LongName: AddKey(db.Names, value.GetString()!); break;
             case ColumnKind.EntityKey: AddKey(db.EntityKeys, value.GetString()!); break;

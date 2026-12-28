@@ -22,7 +22,8 @@ export class StorageServer {
     private cookie = "";
     private environment: NodeJS.ProcessEnv = {};
 
-    async start(): Promise<void> {
+    /** @param settings Variables besides the ports, the account and the directory. */
+    async start(settings: Record<string, string> = {}): Promise<void> {
         this.directory = await mkdtemp(join(tmpdir(), "storage-ui-"));
         const [blob, queue, table, ui, file, web] = await takePorts(6);
         this.blobPort = blob!;
@@ -38,6 +39,7 @@ export class StorageServer {
             FILE_PORTS: String(file),
             UI_PORT: String(ui),
             WEB_PORT: String(web),
+            ...settings,
         };
         await this.run();
     }

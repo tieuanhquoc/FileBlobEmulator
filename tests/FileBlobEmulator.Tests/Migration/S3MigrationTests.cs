@@ -46,8 +46,14 @@ public sealed class S3MigrationTests
             Assert.Contains("blobs unchanged since the last run: 3", await migrator.SucceedsAsync(), StringComparison.Ordinal);
             Assert.Equal("not any more", (await copy.GetBlobClient("empty").DownloadContentAsync()).Value.Content.ToString());
 
-            foreach (var key in new[] { "data/store.id", "data/chunks/ab/abc" })
-                await s3.PutObjectAsync(new PutObjectRequest { UseChunkEncoding = false, BucketName = _bucket, Key = key, ContentBody = "x" });
+            // A file that only has the same name is copied like any other.
+            await s3.PutObjectAsync(new PutObjectRequest { UseChunkEncoding = false, BucketName = _bucket, Key = "data/store.id", ContentBody = "x" });
+            await migrator.SucceedsAsync();
+            Assert.Equal("x", (await copy.GetBlobClient("data/store.id").DownloadContentAsync()).Value.Content.ToString());
+            await s3.PutObjectAsync(new PutObjectRequest
+            {
+                UseChunkEncoding = false, BucketName = _bucket, Key = "data/store.id", ContentBody = Guid.NewGuid().ToString("N")
+            });
             (exitCode, output) = await migrator.RunAsync();
             Assert.Equal(2, exitCode);
             Assert.Contains("holds the content of a FileBlobEmulator", output, StringComparison.Ordinal);

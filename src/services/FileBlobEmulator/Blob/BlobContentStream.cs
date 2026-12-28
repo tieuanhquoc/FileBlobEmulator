@@ -83,6 +83,6 @@ internal sealed class BlobContentStream(ChunkStore chunks, IReadOnlyList<Extent>
     {
         var from = Math.Max(_position, extent.Offset);
         var to = Math.Min(extent.End, _end);
-        return chunks.OpenReadAsync(extent.ChunkId, extent.ChunkOffset + from - extent.Offset, to - from, cancellationToken);
+        return chunks.OpenReadAsync(extent.Chunk,extent.ChunkOffset + from - extent.Offset, to - from, cancellationToken);
     }
 }

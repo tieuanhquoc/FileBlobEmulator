@@ -21,6 +21,7 @@ import { ErrorMessage, Message } from "@/ui/message";
 import { SelectionBar } from "@/ui/selection-bar";
 import { Body, Card, CardBar, TopBar } from "@/ui/top-bar";
 import { AccessBadge } from "./access-choice";
+import { BucketCell, useHasBuckets } from "./bucket-choice";
 import { CreateResourceDialog } from "./create-resource-dialog";
 
 export const LeaseBadge = () => (
@@ -46,7 +47,7 @@ function MessageCount({ queue }: { queue: string }) {
     return isPending ? <span className="text-quaternary">…</span> : (data?.toLocaleString("en") ?? "–");
 }
 
-function columnsOf(kind: ResourceKind): Column<Resource>[] {
+function columnsOf(kind: ResourceKind, hasBuckets: boolean): Column<Resource>[] {
     const Icon = resourceTypes[kind].icon;
     const name: Column<Resource> = {
         id: "name",
@@ -61,6 +62,7 @@ function columnsOf(kind: ResourceKind): Column<Resource>[] {
     return [
         name,
         { id: "access", label: "Public access", minWidth: 150, sortValue: (row) => row.access ?? "", render: (row) => <AccessBadge access={row.access ?? "none"} /> },
+        ...(hasBuckets ? [{ id: "bucket", label: "Bucket", minWidth: 150, render: (row: Resource) => <BucketCell container={row.name} /> }] : []),
         { id: "lease", label: "Lease", render: (row) => (row.isLeased ? <LeaseBadge /> : <span className="text-quaternary">None</span>) },
         {
             id: "modified",
@@ -85,7 +87,8 @@ export function ResourceList({ kind }: { kind: ResourceKind }) {
     const [dialog, setDialog] = useState<"new" | "delete">();
     const prefix = useDebounced(search.trim());
     const { rows, isLoading, isRefreshing, error, onMore, isLoadingMore } = useList(resourceKey(kind, prefix), (next, signal) => list(account, prefix, next, signal));
-    const columns = useMemo(() => columnsOf(kind), [kind]);
+    const hasBuckets = useHasBuckets();
+    const columns = useMemo(() => columnsOf(kind, hasBuckets), [kind, hasBuckets]);
 
     const refresh = () => client.invalidateQueries({ queryKey: resourceKey(kind) });
     const names = [...selected];

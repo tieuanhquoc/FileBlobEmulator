@@ -14,7 +14,8 @@ export interface Session {
 
 type Answer = ({ signedIn: true } & Session) | { signedIn: false };
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** A request to the server's own routes. Their errors have a text for people and no code. */
+export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
     const response = await request(path, {
         method,
         headers: body === undefined ? {} : { "Content-Type": "application/json" },

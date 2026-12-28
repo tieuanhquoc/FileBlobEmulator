@@ -28,7 +28,7 @@ public sealed class DriverFaultTests : IAsyncLifetime
         Assert.SkipWhen(TestDatabase.IsLocal, NeedsServer);
         _database = await TestDatabase.CreateAsync("");
         _dialect = new FaultyDialect(_database.CreateDialect());
-        _dialect.PrepareSchema(_dialect.Inspect().Version);
+        _dialect.PrepareSchema(_dialect.Inspect().Version, null);
         _metadata = new MetadataDatabase(_dialect, new StoreClock(), NullLogger.Instance, () => { });
     }
 

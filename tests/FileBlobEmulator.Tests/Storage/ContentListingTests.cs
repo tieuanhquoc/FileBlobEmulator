@@ -31,7 +31,7 @@ public sealed class ContentListingTests
                 for (var run = 0; run < 100; run++)
                 {
                     var listed = await content.ListAsync().ToListAsync();
-                    Assert.Subset(listed.Select(item => item.Id).ToHashSet(StringComparer.Ordinal), kept);
+                    Assert.Subset(listed.Select(item => item.Chunk.Id).ToHashSet(StringComparer.Ordinal), kept);
                     Assert.All(listed, item => Assert.Equal(4, item.Length));
                 }
             }

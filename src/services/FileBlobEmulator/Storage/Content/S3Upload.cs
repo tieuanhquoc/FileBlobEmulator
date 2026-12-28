@@ -7,14 +7,18 @@ namespace FileBlobEmulator.Storage.Content;
 /// Sends one body to one new object. A body that fits into one part is one request, a longer one is a multipart upload.
 /// Nothing is written to the local disk.
 /// </summary>
-internal sealed class S3Upload(S3Bucket bucket, UploadBuffers buffers, ILogger logger)
+/// <param name="bucket">The bucket of the place.</param>
+/// <param name="chunk">Address of the new object. No other upload may use it.</param>
+/// <param name="buffers">Shared by all uploads.</param>
+/// <param name="logger">For objects that a failed upload may leave behind.</param>
+internal sealed class S3Upload(S3Bucket bucket, ChunkAddress chunk, UploadBuffers buffers, ILogger logger)
 {
     // One upload must not take all large buffers. A few parts at once already hide the time S3 takes to answer.
     private const int ParallelParts = 4;
 
     private static readonly TimeSpan CleanupTime = TimeSpan.FromSeconds(10);
 
-    private readonly string _id = Guid.NewGuid().ToString("N");
+    private readonly string _key = bucket.KeyOf(chunk);
 
     public async Task<NewChunk> RunAsync(Stream body, long maxLength, bool withCrc64, CancellationToken cancellationToken)
     {
@@ -46,7 +50,7 @@ internal sealed class S3Upload(S3Bucket bucket, UploadBuffers buffers, ILogger l
         return Result(digest);
     }
 
-    private NewChunk Result(BodyDigest digest) => new(digest.Length > 0 ? _id : null, digest.Length, digest.Md5(), digest.Crc64());
+    private NewChunk Result(BodyDigest digest) => new(digest.Length > 0 ? chunk : null, digest.Length, digest.Md5(), digest.Crc64());
 
     private async Task PutAsync(UploadBuffer content, CancellationToken cancellationToken)
     {
@@ -55,7 +59,7 @@ internal sealed class S3Upload(S3Bucket bucket, UploadBuffers buffers, ILogger l
             using var stream = content.OpenRead();
             var request = new PutObjectRequest
             {
-                BucketName = bucket.Name, Key = bucket.KeyOf(_id), InputStream = stream, MD5Digest = Checksum(content), UseChunkEncoding = false
+                BucketName = bucket.Name, Key = _key, InputStream = stream, MD5Digest = Checksum(content), UseChunkEncoding = false
             };
             await bucket.CallAsync((client, token) => client.PutObjectAsync(request, token), cancellationToken, content.Length);
         }
@@ -68,7 +72,7 @@ internal sealed class S3Upload(S3Bucket bucket, UploadBuffers buffers, ILogger l
 
     private async Task PutPartsAsync(UploadBuffer first, Stream body, BodyDigest digest, long maxLength, CancellationToken cancellationToken)
     {
-        var start = new InitiateMultipartUploadRequest { BucketName = bucket.Name, Key = bucket.KeyOf(_id) };
+        var start = new InitiateMultipartUploadRequest { BucketName = bucket.Name, Key = _key };
         var upload = await bucket.CallAsync((client, token) => client.InitiateMultipartUploadAsync(start, token), cancellationToken);
         using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var parts = new List<Task<PartETag>>();
@@ -88,7 +92,7 @@ internal sealed class S3Upload(S3Bucket bucket, UploadBuffers buffers, ILogger l
 
             var end = new CompleteMultipartUploadRequest
             {
-                BucketName = bucket.Name, Key = bucket.KeyOf(_id), UploadId = upload.UploadId, PartETags = [.. await Task.WhenAll(parts)]
+                BucketName = bucket.Name, Key = _key, UploadId = upload.UploadId, PartETags = [.. await Task.WhenAll(parts)]
             };
             await bucket.CallAsync((client, token) => client.CompleteMultipartUploadAsync(end, token), cancellationToken);
         }
@@ -114,7 +118,7 @@ internal sealed class S3Upload(S3Bucket bucket, UploadBuffers buffers, ILogger l
             using var stream = part.OpenRead();
             var request = new UploadPartRequest
             {
-                BucketName = bucket.Name, Key = bucket.KeyOf(_id), UploadId = uploadId, PartNumber = number, PartSize = part.Length,
+                BucketName = bucket.Name, Key = _key, UploadId = uploadId, PartNumber = number, PartSize = part.Length,
                 InputStream = stream, MD5Digest = Checksum(part), UseChunkEncoding = false
             };
             var response = await bucket.CallAsync((client, token) => client.UploadPartAsync(request, token), cancellationToken, part.Length);
@@ -123,7 +127,7 @@ internal sealed class S3Upload(S3Bucket bucket, UploadBuffers buffers, ILogger l
     }
 
     /// <summary>
-    /// Takes back a failed upload. S3 may have stored the object although its answer never arrived. The id was never
+    /// Takes back a failed upload. S3 may have stored the object although its answer never arrived. The address was never
     /// given out, so nothing can refer to it.
     /// </summary>
     private async Task CleanUpAsync(string? uploadId)
@@ -133,23 +137,23 @@ internal sealed class S3Upload(S3Bucket bucket, UploadBuffers buffers, ILogger l
         {
             if (uploadId is not null)
             {
-                var abort = new AbortMultipartUploadRequest { BucketName = bucket.Name, Key = bucket.KeyOf(_id), UploadId = uploadId };
+                var abort = new AbortMultipartUploadRequest { BucketName = bucket.Name, Key = _key, UploadId = uploadId };
                 await bucket.CallAsync((client, token) => client.AbortMultipartUploadAsync(abort, token), timeout.Token);
             }
         }
         catch (Exception ex)
         {
             // Often the upload is simply gone already.
-            logger.LogWarning("Could not abort the multipart upload of {Id}: {Message}", _id, ex.Message);
+            logger.LogWarning("Could not abort the multipart upload of {Key}: {Message}", _key, ex.Message);
         }
 
         try
         {
-            await bucket.CallAsync((client, token) => client.DeleteObjectAsync(bucket.Name, bucket.KeyOf(_id), token), timeout.Token);
+            await bucket.CallAsync((client, token) => client.DeleteObjectAsync(bucket.Name, _key, token), timeout.Token);
         }
         catch (Exception ex)
         {
-            logger.LogWarning("The failed upload {Id} may have left an object behind, the command verify would find it: {Message}", _id, ex.Message);
+            logger.LogWarning("The failed upload {Key} may have left an object behind, the command verify would find it: {Message}", _key, ex.Message);
         }
     }
 

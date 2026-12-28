@@ -22,8 +22,8 @@ public sealed partial class BlobProtocol
         var path = RequiredPath(request);
         var position = Position(request);
         var flush = string.Equals(request.Query("flush"), "true", StringComparison.OrdinalIgnoreCase);
-        var chunk = await ReceiveAsync(request, MaxBlock, BodyChecksums.Md5Header);
-        if (chunk.Id is null)
+        var chunk = await ReceiveAsync(request, ContentKind.Part, MaxBlock, BodyChecksums.Md5Header);
+        if (chunk.Address is null)
             throw StorageException.InvalidHeader("Content-Length", "0");
         var saved = await CommitAsync(chunk, db =>
         {
@@ -32,7 +32,7 @@ public sealed partial class BlobProtocol
                 throw StorageException.InvalidQuery("position", Text(position));
             if (db.BlockCount(file.ContainerId, path) >= MaxStagedBlocks)
                 throw new StorageException(409, "BlockCountExceedsLimit", "The uncommitted block count cannot exceed the maximum limit of 100,000 blocks.");
-            db.StageBlock(file.ContainerId, path, new StagedBlock(AppendedId(position), chunk.Length, chunk.Id), storage.NextTick(), request.Now);
+            db.StageBlock(file.ContainerId, path, new StagedBlock(AppendedId(position), chunk.Length, chunk.Address), storage.NextTick(), request.Now);
             return flush ? Flush(db, request, file, position + chunk.Length, false) : null;
         });
         if (saved is not null)
@@ -76,7 +76,7 @@ public sealed partial class BlobProtocol
         {
             if (start != end)
                 throw InvalidFlushPosition();
-            db.AddExtent(file.Id, new Extent(start, block.Length, block.ChunkId, 0, null));
+            db.AddExtent(file.Id, new Extent(start, block.Length, block.Chunk, 0, null));
             end += block.Length;
         }
 

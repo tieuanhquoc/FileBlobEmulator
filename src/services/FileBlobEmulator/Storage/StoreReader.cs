@@ -19,9 +19,29 @@ internal sealed class StoreReader(SqlDialect dialect, IContentStore content, ILo
         var state = dialect.Inspect();
         if (state.Version != Schema.Version)
             throw new StoreException($"The metadata in {dialect.Description} has schema version {state.Version} instead of {Schema.Version}. Start the server on it once.");
-        if (await content.ReadStoreIdAsync() is not { } id || !string.Equals(id, state.StoreId, StringComparison.Ordinal))
-            throw new StoreException($"The metadata in {dialect.Description} and the content in {content.Description} belong to different stores.");
-        return id;
+        if (content is not S3ContentStore s3)
+        {
+            return await content.ReadStoreIdAsync() is { } id && string.Equals(id, state.StoreId, StringComparison.Ordinal)
+                ? id
+                : throw new StoreException($"The metadata in {dialect.Description} and the content in {content.Description} belong to different stores.");
+        }
+
+        // The settings do not matter here, the store itself knows where its content is.
+        var places = Read(KnownPlace.Read);
+        if (state.StoreId is not { } storeId || places.Count == 0)
+            throw new StoreException($"The metadata in {dialect.Description} do not say where the content is. Start the server on the store once.");
+        foreach (var place in await ContentPlaces.OpenForReadingAsync(s3, storeId, places))
+            logger.LogWarning("{Place} cannot be read or does not belong to this store any more. No content of this store is there", s3.At(place.Bucket, place.Prefix).Description);
+        return storeId;
+    }
+
+    /// <summary>Like <see cref="Read{T}"/>, for a query that returns addresses of content. A running server can add places.</summary>
+    public T ReadAddresses<T>(Func<Db, T> query)
+    {
+        var (result, places) = Read(db => (query(db), content is S3ContentStore ? KnownPlace.Read(db) : []));
+        foreach (var place in places.Where(place => place.HasContent))
+            ((S3ContentStore)content).Use(place.Place);
+        return result;
     }
 
     /// <summary>Runs a query on a connection of its own, in which everything it reads is from the same moment.</summary>

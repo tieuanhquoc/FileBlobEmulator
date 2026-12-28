@@ -130,6 +130,23 @@ public sealed class TestDatabase
         return values;
     }
 
+    /// <summary>Takes away what schema version 4 has added. For a store without content.</summary>
+    public void GoBackToVersion3()
+    {
+        // The name of the column that holds the names is quoted differently everywhere. No other value has one character.
+        Run("UPDATE meta SET value = '3' WHERE value NOT LIKE '__%'");
+        Run("DROP TABLE content_places");
+        if (Kind is Postgres or Sqlite)
+            Run("DROP INDEX chunks_by_place");
+        else
+            Run("DROP INDEX chunks_by_place ON chunks");
+        Run("ALTER TABLE chunks DROP COLUMN place_id");
+        Run("ALTER TABLE chunks DROP COLUMN object_key");
+        Run("ALTER TABLE pending_deletes DROP COLUMN place_id");
+        Run("ALTER TABLE pending_deletes DROP COLUMN object_key");
+        Run("ALTER TABLE containers DROP COLUMN place_id");
+    }
+
     /// <summary>A name the way the server stores it in a key column.</summary>
     public static object Key(string name) => IsLocal ? name : Encoding.UTF8.GetBytes(name);
 

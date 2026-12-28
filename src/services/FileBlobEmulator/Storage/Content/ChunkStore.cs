@@ -9,26 +9,40 @@ namespace FileBlobEmulator.Storage.Content;
 public sealed class ChunkStore : IAsyncDisposable
 {
     private readonly IContentStore _content;
+    private readonly ContentPlaces? _places;
     private readonly MetadataDatabase _database;
     private readonly ILogger<ChunkStore> _logger;
     private readonly ChunkPins _pins = new();
     private readonly ReleasedChunks _released;
 
-    internal ChunkStore(IContentStore content, MetadataDatabase database, ILogger<ChunkStore> logger)
+    /// <param name="content">The content store.</param>
+    /// <param name="places">Its buckets, null when the content is in files.</param>
+    /// <param name="database">The metadata.</param>
+    /// <param name="logger">For content that could not be deleted.</param>
+    internal ChunkStore(IContentStore content, ContentPlaces? places, MetadataDatabase database, ILogger<ChunkStore> logger)
     {
         _content = content;
+        _places = places;
         _database = database;
         _logger = logger;
         _released = new ReleasedChunks(content, database, _pins, logger);
     }
 
-    /// <inheritdoc cref="IContentStore.WriteAsync"/>
-    public Task<NewChunk> WriteAsync(Stream body, long maxLength, bool withCrc64, CancellationToken cancellationToken) =>
-        _content.WriteAsync(body, maxLength, withCrc64, cancellationToken);
+    /// <summary>Streams a body to a new chunk. When this returns, the content is on stable storage.</summary>
+    /// <param name="owner">What the content belongs to.</param>
+    /// <param name="body">Content to store.</param>
+    /// <param name="maxLength">The body is rejected once it exceeds this many bytes.</param>
+    /// <param name="withCrc64">Also compute the CRC-64 checksum.</param>
+    /// <param name="cancellationToken">Aborts the copy. Nothing is left behind.</param>
+    public async Task<NewChunk> WriteAsync(ContentOwner owner, Stream body, long maxLength, bool withCrc64, CancellationToken cancellationToken) =>
+        await _content.WriteAsync(owner, _places is null ? null : await _places.FindAsync(owner), body, maxLength, withCrc64, cancellationToken);
 
     /// <inheritdoc cref="IContentStore.OpenReadAsync"/>
-    public Task<Stream> OpenReadAsync(string id, long offset, long length, CancellationToken cancellationToken) =>
-        _content.OpenReadAsync(id, offset, length, cancellationToken);
+    public Task<Stream> OpenReadAsync(ChunkAddress chunk, long offset, long length, CancellationToken cancellationToken) =>
+        _content.OpenReadAsync(chunk, offset, length, cancellationToken);
+
+    /// <summary>An address without content, for a chunk that is known to be lost.</summary>
+    internal ChunkAddress NewLostAddress() => new(Guid.NewGuid().ToString("N"), _places?.Default, null);
 
     /// <summary>
     /// Removes a chunk whose metadata is known not to be committed. Never call it when the outcome of a commit is
@@ -36,16 +50,16 @@ public sealed class ChunkStore : IAsyncDisposable
     /// </summary>
     public async Task DiscardAsync(NewChunk chunk)
     {
-        if (chunk.Id is not { } id)
+        if (chunk.Address is not { } address)
             return;
         try
         {
-            await _content.DeleteAsync(id, CancellationToken.None);
+            await _content.DeleteAsync(address, CancellationToken.None);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not delete the content {Id} of a failed request, it is put on the list of deletions", id);
-            await PostponeAsync(id);
+            _logger.LogWarning(ex, "Could not delete the content {Id} of a failed request, it is put on the list of deletions", address.Id);
+            await PostponeAsync(address);
         }
     }
 
@@ -57,20 +71,20 @@ public sealed class ChunkStore : IAsyncDisposable
 
     public ValueTask DisposeAsync() => _released.DisposeAsync();
 
-    private async Task PostponeAsync(string id)
+    private async Task PostponeAsync(ChunkAddress chunk)
     {
         try
         {
             await _database.WriteAsync(db =>
             {
-                db.Execute("INSERT INTO pending_deletes(chunk_id) VALUES(?1)", id);
+                db.Execute("INSERT INTO pending_deletes(chunk_id, place_id, object_key) VALUES(?1, ?2, ?3)", chunk.Id, chunk.Place, chunk.Key);
                 db.MarkReleased();
             });
         }
         catch (Exception ex)
         {
             // The content stays behind without a reference. That wastes space but loses nothing.
-            _logger.LogWarning(ex, "The content {Id} is not referenced and could not be put on the list of deletions", id);
+            _logger.LogWarning(ex, "The content {Id} is not referenced and could not be put on the list of deletions", chunk.Id);
         }
     }
 }

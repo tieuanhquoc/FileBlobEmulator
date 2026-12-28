@@ -54,6 +54,55 @@ internal sealed class WriterLease(SqlDialect dialect, StoreClock clock, ILogger 
         clock.ContinueAfter(seen.LastTick);
     }
 
+    /// <summary>
+    /// Runs work that can take longer than <see cref="WatchTime"/> while there is no <see cref="MetadataWriter"/> yet.
+    /// Without these signs of life, another server would take this one for dead and write at the same time.
+    /// </summary>
+    public void HoldDuring(Action work)
+    {
+        using var done = new ManualResetEventSlim();
+        var signs = new Thread(() => SignUntil(done)) { IsBackground = true, Name = "Writer lease" };
+        signs.Start();
+        try
+        {
+            work();
+        }
+        finally
+        {
+            done.Set();
+            signs.Join();
+        }
+    }
+
+    private void SignUntil(ManualResetEventSlim done)
+    {
+        WriteDb? db = null;
+        while (!done.Wait(MetadataWriter.IdleInterval))
+        {
+            try
+            {
+                db ??= new WriteDb(dialect.Connect(forWriting: true), dialect);
+                db.Begin();
+                Stamp(db, NewMarker());
+                db.Commit();
+            }
+            catch (LeaseLostException)
+            {
+                // Release fails for the same reason, on the thread that can report it.
+                break;
+            }
+            catch (Exception ex)
+            {
+                // The connection may be broken. An exception that leaves this thread would end the server.
+                logger.LogWarning("Could not renew the right to write yet: {Message}", ex.Message);
+                db?.Dispose();
+                db = null;
+            }
+        }
+
+        db?.Dispose();
+    }
+
     public static string NewMarker() => Guid.NewGuid().ToString("N");
 
     /// <summary>

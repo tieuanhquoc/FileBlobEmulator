@@ -163,8 +163,8 @@ public sealed partial class BlobProtocol(
 
     private Task<T> CommitAsync<T>(NewChunk chunk, Func<WriteDb, T> change) => storage.CommitAsync(chunk, change);
 
-    private Task<NewChunk> ReceiveAsync(StorageRequest request, long maxLength, params string[] md5Headers) =>
-        storage.ReceiveAsync(request, maxLength, md5Headers);
+    private Task<NewChunk> ReceiveAsync(StorageRequest request, ContentKind kind, long maxLength, params string[] md5Headers) =>
+        storage.ReceiveAsync(request, kind, maxLength, md5Headers);
 
     /// <summary>Loads container and base blob for a change, and checks lease and preconditions.</summary>
     private static (ContainerRow Container, BlobRow Blob) OpenForWrite(WriteDb db, StorageRequest request) =>

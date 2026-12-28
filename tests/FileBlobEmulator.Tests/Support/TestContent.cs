@@ -82,14 +82,17 @@ internal sealed class DiskContent(string root) : TestContent
     private string PathOf(string id) => Path.Combine(Chunks, id[..2], id);
 }
 
-/// <summary>A prefix in a bucket. The endpoint can be a proxy that breaks on demand.</summary>
+/// <summary>A prefix in a bucket, and the same one in a second bucket that containers can choose. The endpoint can be a proxy that breaks on demand.</summary>
 internal sealed class S3Content : TestContent
 {
-    private const string Bucket = "fbe-test";
+    public const string Bucket = "fbe-test";
+    public const string OtherBucket = "fbe-test-2";
     private static readonly Uri Endpoint = new(Environment.GetEnvironmentVariable("TEST_S3_ENDPOINT") ?? "http://127.0.0.1:8333");
     private static readonly AmazonS3Client Client = new(new AmazonS3Config { ServiceURL = Endpoint.ToString(), ForcePathStyle = true, AuthenticationRegion = "us-east-1" });
     private static readonly Lazy<Task> BucketCreated = new(CreateBucketAsync);
 
+    // Of content that was lost, so that something else can be put in its place.
+    private readonly Dictionary<string, (string Bucket, string Key)> _lost = new(StringComparer.Ordinal);
     private readonly string _prefix;
     private readonly Uri _endpoint;
 
@@ -110,12 +113,33 @@ internal sealed class S3Content : TestContent
     /// <summary>Has to run once before the first server starts, which does not create a bucket itself.</summary>
     public static Task PrepareAsync() => BucketCreated.Value;
 
-    public override async Task<HashSet<string>> IdsAsync() => (await ListAsync()).Where(item => item.Key.StartsWith(_prefix + "chunks/", StringComparison.Ordinal))
-        .Select(item => item.Key[(item.Key.LastIndexOf('/') + 1)..]).ToHashSet(StringComparer.Ordinal);
+    /// <summary>The start of every key of this server.</summary>
+    public string Prefix => _prefix;
 
-    public override Task LoseAsync(string id) => Client.DeleteObjectAsync(Bucket, _prefix + "chunks/" + id);
-    public override Task AddAsync(string id, string text) => PutAsync("chunks/" + id, text);
-    public override Task LoseStoreIdAsync() => Client.DeleteObjectAsync(Bucket, _prefix + "store.id");
+    /// <summary>Everything except store.id, without the prefix.</summary>
+    public async Task<List<string>> KeysAsync(string bucket = Bucket) => [.. (await ListAsync())
+        .Where(item => item.BucketName == bucket && item.Key != _prefix + "store.id").Select(item => item.Key[_prefix.Length..]).Order(StringComparer.Ordinal)];
+
+    // The id is at the end of every key, whatever comes before it.
+    public override async Task<HashSet<string>> IdsAsync() =>
+        [.. (await KeysAsync()).Concat(await KeysAsync(OtherBucket)).Select(key => key[Math.Max(key.Length - 32, 0)..])];
+
+    public override async Task LoseAsync(string id)
+    {
+        var item = (await ListAsync()).Single(item => item.Key.EndsWith(id, StringComparison.Ordinal));
+        _lost[id] = (item.BucketName, item.Key[_prefix.Length..]);
+        await Client.DeleteObjectAsync(item.BucketName, item.Key);
+    }
+
+    public override Task AddAsync(string id, string text)
+    {
+        var (bucket, key) = _lost.GetValueOrDefault(id, (Bucket, "box/somewhere~" + id));
+        return PutAsync(key, text, bucket);
+    }
+
+    public override Task LoseStoreIdAsync() => LoseStoreIdAsync(Bucket);
+    public Task LoseStoreIdAsync(string bucket) => DeleteAsync("store.id", bucket);
+    public Task DeleteAsync(string key, string bucket) => Client.DeleteObjectAsync(bucket, _prefix + key);
 
     public override async Task ReplaceByOtherDataAsync()
     {
@@ -127,35 +151,49 @@ internal sealed class S3Content : TestContent
         (await ListAsync()).Select(item => $"{item.Key}:{item.ETag}:{item.Size}").ToHashSet(StringComparer.Ordinal);
 
     public override async Task DeleteAllAsync() =>
-        await Parallel.ForEachAsync(await ListAsync(), async (item, cancellation) => await Client.DeleteObjectAsync(Bucket, item.Key, cancellation));
+        await Parallel.ForEachAsync(await ListAsync(), async (item, cancellation) => await Client.DeleteObjectAsync(item.BucketName, item.Key, cancellation));
 
-    private Task<PutObjectResponse> PutAsync(string key, string text) =>
-        Client.PutObjectAsync(new PutObjectRequest { BucketName = Bucket, Key = _prefix + key, ContentBody = text, UseChunkEncoding = false });
+    public Task PutFileAsync(string key, string path) =>
+        Client.PutObjectAsync(new PutObjectRequest { BucketName = Bucket, Key = _prefix + key, FilePath = path, UseChunkEncoding = false });
+
+    public Task PutAsync(string key, string text, string bucket = Bucket) =>
+        Client.PutObjectAsync(new PutObjectRequest { BucketName = bucket, Key = _prefix + key, ContentBody = text, UseChunkEncoding = false });
 
     private async Task<List<S3Object>> ListAsync()
     {
         var found = new List<S3Object>();
-        var request = new ListObjectsV2Request { BucketName = Bucket, Prefix = _prefix };
-        ListObjectsV2Response page;
-        do
+        foreach (var bucket in new[] { Bucket, OtherBucket })
         {
-            page = await Client.ListObjectsV2Async(request);
-            found.AddRange(page.S3Objects ?? []);
-            request.ContinuationToken = page.NextContinuationToken;
+            var request = new ListObjectsV2Request { BucketName = bucket, Prefix = _prefix };
+            ListObjectsV2Response page;
+            do
+            {
+                page = await Client.ListObjectsV2Async(request);
+                found.AddRange((page.S3Objects ?? []).Select(item =>
+                {
+                    item.BucketName = bucket;
+                    return item;
+                }));
+                request.ContinuationToken = page.NextContinuationToken;
+            }
+            while (page.IsTruncated is true);
         }
-        while (page.IsTruncated is true);
+
         return found;
     }
 
     private static async Task CreateBucketAsync()
     {
-        try
+        foreach (var bucket in new[] { Bucket, OtherBucket })
         {
-            await Client.PutBucketAsync(Bucket);
-        }
-        catch (AmazonS3Exception ex) when (ex.ErrorCode is "BucketAlreadyOwnedByYou" or "BucketAlreadyExists")
-        {
-            // Left from an earlier run.
+            try
+            {
+                await Client.PutBucketAsync(bucket);
+            }
+            catch (AmazonS3Exception ex) when (ex.ErrorCode is "BucketAlreadyOwnedByYou" or "BucketAlreadyExists")
+            {
+                // Left from an earlier run.
+            }
         }
     }
 }

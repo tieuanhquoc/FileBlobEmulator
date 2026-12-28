@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using FileBlobEmulator.Storage.Content;
 
 namespace FileBlobEmulator.Storage.Metadata;
 
@@ -40,7 +41,9 @@ public abstract partial class SqlDialect
     public abstract DatabaseState Inspect();
 
     /// <summary>Creates the tables, or brings them from an older version to <see cref="Schema.Version"/>.</summary>
-    public abstract void PrepareSchema(long version);
+    /// <param name="version">What <see cref="Inspect"/> found.</param>
+    /// <param name="content">Where the content is when that is S3. The caller has checked that it is there.</param>
+    public abstract void PrepareSchema(long version, S3Options? content);
 
     /// <summary>Starts a transaction in which all queries see the same state of the database.</summary>
     public virtual void BeginRead(DbConnection connection) => Run(connection, "BEGIN");
@@ -58,6 +61,12 @@ public abstract partial class SqlDialect
     /// <summary>Seconds. Deleting a container with very many blobs is one statement.</summary>
     public const int CommandTimeout = 120;
 
+    /// <summary>
+    /// For the steps of an upgrade, which can touch every row. One that is stopped would only start over at the next
+    /// start, and never end.
+    /// </summary>
+    protected const int NoTimeout = 0;
+
     /// <summary>Turns a statement from the common form into the one this database understands.</summary>
     public string Translate(string sql) => _translated.GetOrAdd(sql, Rewrite);
 
@@ -72,12 +81,27 @@ public abstract partial class SqlDialect
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities",
         Justification = "Callers pass constants of this program, never values from a request.")]
-    protected static void Run(DbConnection connection, string sql)
+    protected static void Run(DbConnection connection, string sql, int timeout = CommandTimeout, params ReadOnlySpan<DbParameter> parameters)
     {
         using var command = connection.CreateCommand();
         command.CommandText = sql;
-        command.CommandTimeout = CommandTimeout;
+        command.CommandTimeout = timeout;
+        foreach (var parameter in parameters)
+            command.Parameters.Add(parameter);
         command.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// The part of <see cref="Schema.ToVersion4"/> that needs the settings: all content from before is where they point
+    /// to. Like the other steps it can run a second time, when MySQL kept the first half of an interrupted upgrade.
+    /// </summary>
+    protected void SavePlace(DbConnection connection, S3Options content)
+    {
+        Run(connection, "DELETE FROM content_places", NoTimeout);
+        Run(connection, Translate("INSERT INTO content_places(bucket, prefix) VALUES(?1, ?2)"), NoTimeout,
+            Parameter(1, content.Bucket), Parameter(2, content.Prefix));
+        Run(connection, "UPDATE chunks SET place_id = (SELECT MIN(id) FROM content_places)", NoTimeout);
+        Run(connection, "UPDATE pending_deletes SET place_id = (SELECT MIN(id) FROM content_places)", NoTimeout);
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities",

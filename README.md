@@ -181,8 +181,8 @@ Content of blobs and everything else (names, properties, queues, tables) are sto
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `CONTENT_STORE` | `disk` or `s3` | `disk` |
-| `S3_BUCKET` | Existing bucket, the server does not create one | required for `s3` |
-| `S3_PREFIX` | Beginning of all object keys. Every store needs a prefix of its own | none |
+| `S3_BUCKET` | Existing bucket, the server does not create one. Containers can [use another one](#how-objects-are-named) | required for `s3` |
+| `S3_PREFIX` | Folder for all objects, in every bucket the store uses. Every store needs one of its own, and none may be inside that of another store | none |
 | `S3_REGION` | Region of the bucket, `AWS_REGION` works too | required for AWS |
 | `S3_ENDPOINT` | URL of a service that is compatible with S3 | AWS |
 | `S3_PATH_STYLE` | `true` puts the bucket into the path instead of the host name | `true` with `S3_ENDPOINT`, otherwise `false` |
@@ -333,10 +333,36 @@ az storage blob upload-batch --destination '$web' --source ./dist
 
 The settings alone do not move an existing store. To move it, make a [backup](#backup-and-restore) and restore it with the new settings. Any combination can be restored into any other.
 
-### Rules for the Bucket
+### How Objects Are Named
+
+A bucket shows the same containers and folders as the store:
+
+```
+my-bucket/emulator/                                  S3_PREFIX
+├── store.id                                         says which store this is, never delete it
+├── invoices/                                        container
+│   └── 2026/12/
+│       ├── january.pdf~3f2a9c4e8b7d4f1a9e6c5b2d8a7f0e13
+│       └── video.mp4~parts/9b1e…                    one object per block
+└── _shares/team/plan.docx~parts/51c7…               file share
+```
+
+- A blob that was uploaded in one request is one object, and downloading it from S3 gives the file. Everything written in parts is several objects in a folder `~parts`: blobs that an SDK splits into blocks, append and page blobs, files of Data Lake and file shares. Read those through the server.
+- The id at the end is new for every upload. An object is never changed, because snapshots, versions and copies may use the one from before.
+- The names are only there for people. The database knows which object belongs to which blob, so **renaming, moving or deleting objects in S3 loses content**. An object keeps its name when its blob is renamed or copied.
+- Characters that S3 or its tools handle badly, such as `%` and `\`, become `_`, and very long names are cut.
+
+**A bucket for a container:** in the web page, type the name of an existing bucket into *Bucket* when you create the container, or later in its *Details*. The server writes a test object there first and refuses a bucket that it cannot use. No restart is needed.
+
+- All buckets use the same `S3_ENDPOINT`, credentials and `S3_PREFIX`.
+- Only new content goes to the new bucket. What is there already stays where it is and can be read as before, so keep the old bucket until `verify` runs without it.
+- Containers that an app creates use `S3_BUCKET` until you choose another one. File shares always use it.
+- Changing `S3_BUCKET` works the same way: it decides about new content only.
+
+### Rules for the Buckets
 
 - **No lifecycle rule may delete or archive objects**, because the server cannot know that they are gone. The only useful rule is `AbortIncompleteMultipartUpload`, which removes uploads that a crash interrupted.
-- The credentials need `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` for the objects and `s3:ListBucket` for the bucket.
+- The credentials need `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` for the objects and `s3:ListBucket` for the bucket, for every bucket that a container uses.
 - A copy of the database must never run with the bucket and prefix of the original. Both would take the same objects for their own, and one would delete what the other still uses.
 - Uploads are buffered in memory, up to 64 MB for small ones plus a quarter of the available memory (between 64 and 512 MB) for the rest. Further uploads wait.
 - When S3 does not answer, requests fail with status 503 after 30 seconds, large uploads after about 3 minutes. An upload that failed changes nothing.
@@ -374,13 +400,13 @@ Used for content on disk and for SQLite.
 | Path | Content |
 |------|---------|
 | `metadata.db` | SQLite database with everything except blob content |
-| `chunks/` | Blob content in files that are never changed after they were written |
+| `chunks/` | Blob content in files that are never changed after they were written. Not used with S3 |
 | `incoming/` | Uploads in progress. What a crash leaves here goes to `quarantine/` |
 | `quarantine/` | Files that no blob refers to after a crash. Safe to delete once nothing is missing |
 
 - Use one server per directory. A second one refuses to start.
 - To back up, use the command [backup](#backup-and-restore), or stop the server and copy the whole directory. Copying only the database or only `chunks/` gives a directory the server refuses.
-- Blob names do not appear as file names, because copies and snapshots share content.
+- Blob names do not appear as file names here, unlike [in S3](#how-objects-are-named).
 
 ## Backup and Restore
 
@@ -418,6 +444,7 @@ From source, it is `dotnet run --project src/services/FileBlobEmulator -- backup
 - A backup shows the store at one moment. When blobs are replaced all the time, it reads the metadata again until it has all content that belongs together, and gives up after 10 attempts.
 - Every directory belongs to one store. A restored store is a new one and needs a new directory.
 - The target of a restore can also be another empty directory, database or prefix of S3. A restore that is interrupted leaves the store empty, so run it again. In S3, content it had already uploaded stays behind, and `verify` lists it.
+- In S3, a restored store has everything in its `S3_BUCKET`, with [readable names](#how-objects-are-named). Which container used which bucket is not part of a backup, so choose the buckets again.
 - Soft-deleted data whose time is over by then is removed when the restored server starts.
 - When `check-backup` names damaged content, delete the file with that name in `chunks/` of the backup and run `backup` again, which copies it anew as long as the store still has it. `backup` itself only compares lengths.
 - To save space, delete the whole directory and make a new backup. A single directory in `snapshots/` can be deleted too, but its content in `chunks/` stays.
@@ -425,6 +452,8 @@ From source, it is `dotnet run --project src/services/FileBlobEmulator -- backup
 ## Upgrading from Earlier Versions
 
 The first start of a version with file shares and Data Lake adds tables and columns to the database. **Earlier versions cannot open the store after that**, so back it up first. Versions without the command `backup` need a copy of the whole [data directory](#data-directory), or of the database and the bucket, while the server is stopped.
+
+The version with [readable names in S3](#how-objects-are-named) changes the database once more, also for stores on disk. Objects that exist already keep their names under `chunks/` and stay readable. To give them the new names, make a [backup](#backup-and-restore) and restore it into an empty store. With millions of objects in S3, the first start can take minutes, and the ports open only after it. An interrupted upgrade starts over at the next start.
 
 Options that earlier versions ignored are refused now, for example an encryption scope. A client that sends one gets the error `UnsupportedHeader` with the name of the option.
 
@@ -488,7 +517,7 @@ The tests of `tests/FileBlobEmulator.Tests` run against other stores too:
 | `TEST_METADATA` | `postgres`, `sqlserver` or `mysql` |
 | `TEST_METADATA_CONNECTION` | Connection string of a user who may create databases. Every test gets a database of its own |
 | `TEST_CONTENT` | `s3` |
-| `TEST_S3_ENDPOINT` | URL of the S3 test service. Credentials come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` |
+| `TEST_S3_ENDPOINT` | URL of the S3 test service, where the tests create the buckets `fbe-test` and `fbe-test-2`. Credentials come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. With it, `pnpm test:e2e` tests choosing a bucket too |
 | `TEST_LOG_DIR` | Directory for the output of every server the tests start, to look into a failure |
 
 One run writes about 3 GB to S3. When the test service is full, servers do not start or answer 503.

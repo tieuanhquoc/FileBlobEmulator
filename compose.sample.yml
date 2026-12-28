@@ -23,6 +23,7 @@ services:
       METADATA_STORE: postgres
       METADATA_CONNECTION: Host=database;Database=storage;Username=storage;Password=${POSTGRES_PASSWORD:?}
       CONTENT_STORE: s3
+      # Containers can use other buckets, chosen in the web page.
       S3_BUCKET: ${S3_BUCKET:?}
       S3_PREFIX: ${S3_PREFIX:-emulator}
       S3_REGION: ${S3_REGION:-us-east-1}

@@ -146,7 +146,7 @@ public sealed partial class BlobProtocol
         var requested = NewBlob.FromRequest(request, BlobTypes.Block, BlobHeaders.FromStorageHeaders(request));
         var copyHeaders = !string.Equals(request.Header("x-ms-copy-source-blob-properties"), "false", StringComparison.OrdinalIgnoreCase);
         // The checksum has to be known before the reply, and gaps of a page blob become real content of a block blob.
-        var (from, chunk) = await CopyContentAsync(request, source, null, MaxPutBlob);
+        var (from, chunk) = await CopyContentAsync(request, ContentKind.Whole, source, null, MaxPutBlob);
         var headers = requested.Headers;
         if (copyHeaders)
         {
@@ -222,13 +222,14 @@ public sealed partial class BlobProtocol
     {
         RequireEmptyBody(request);
         var range = ByteRange.Parse("x-ms-source-range", request.Header("x-ms-source-range"));
-        return (await CopyContentAsync(request, await OpenSourceAsync(request, grant, CopySources), range, maxLength)).Chunk;
+        return (await CopyContentAsync(request, ContentKind.Part, await OpenSourceAsync(request, grant, CopySources), range, maxLength)).Chunk;
     }
 
-    private async Task<(BlobRow From, NewChunk Chunk)> CopyContentAsync(StorageRequest request, StorageRequest source, ByteRange? range, long maxLength)
+    private async Task<(BlobRow From, NewChunk Chunk)> CopyContentAsync(
+        StorageRequest request, ContentKind kind, StorageRequest source, ByteRange? range, long maxLength)
     {
         var (from, content) = await OpenSourceContentAsync(storage, request, source, range);
-        return (from, await storage.StoreCopyAsync(request, content, maxLength));
+        return (from, await storage.StoreCopyAsync(request, kind, content, maxLength));
     }
 
     /// <summary>Opens the content of a blob that a request copies from.</summary>

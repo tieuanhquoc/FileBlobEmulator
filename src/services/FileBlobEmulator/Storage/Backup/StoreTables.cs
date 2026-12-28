@@ -64,7 +64,9 @@ internal sealed record StoreTable(string Name, StoreColumn[] Columns, string Sel
 
 /// <summary>
 /// Everything a backup contains, in an order in which each table comes after those it refers to. Not in it: the tables
-/// meta and writer, which belong to one store, and pending_deletes, because a backup has no content without a use.
+/// meta and writer, which belong to one store, and pending_deletes, because a backup has no content without a use. Where
+/// the content was is left out too, that is content_places with the columns place_id and object_key. A restored store
+/// has everything in the bucket of its own settings.
 /// </summary>
 /// <remarks>
 /// A new table or column has to be added here, a test compares this with the database. A backup that is older than a

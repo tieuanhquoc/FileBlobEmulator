@@ -96,8 +96,8 @@ Content of blobs and everything else (names, properties, queues, tables) are sto
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `CONTENT_STORE` | `disk` or `s3` | `disk` |
-| `S3_BUCKET` | Existing bucket, the server does not create one | required for `s3` |
-| `S3_PREFIX` | Beginning of all object keys. Every store needs a prefix of its own | none |
+| `S3_BUCKET` | Existing bucket, the server does not create one. Containers can use another one, chosen in the web page | required for `s3` |
+| `S3_PREFIX` | Folder for all objects, in every bucket the store uses. Every store needs one of its own, and none may be inside that of another store | none |
 | `S3_REGION` | Region of the bucket, `AWS_REGION` works too | required for AWS |
 | `S3_ENDPOINT` | URL of a service that is compatible with S3 | AWS |
 | `S3_PATH_STYLE` | `true` puts the bucket into the path instead of the host name | `true` with `S3_ENDPOINT`, otherwise `false` |
@@ -143,10 +143,15 @@ Tried on 2026-12-25 against the Docker image with content on disk and SQLite, us
 
 Mount a volume at `/app/blob-data`. Without one, the data is gone when the container is removed. Use one container per volume.
 
-With `CONTENT_STORE=s3` and a database server the container keeps nothing itself and needs no volume. Before you use that:
+With `CONTENT_STORE=s3` and a database server the container keeps nothing itself and needs no volume. The bucket shows the same containers and folders as the store, for example `emulator/invoices/2026/january.pdf~<id>`. Files that were uploaded in parts are several objects in a folder `~parts`.
 
+To keep a container in a bucket of its own, type the name of an existing bucket when you create the container in the web page, or later in its *Details*. Only new files go there.
+
+Before you use S3:
+
+- **Never rename, move or delete objects in S3.** The database knows them by their names.
 - **No lifecycle rule of the bucket may delete or archive objects**, except `AbortIncompleteMultipartUpload`.
-- Every store needs its own database and its own `S3_PREFIX`. Never run a copy of the database with the prefix of the original.
+- Every store needs its own database and its own `S3_PREFIX`. Never run a copy of the database with the prefix of the original, and never put one prefix inside another.
 - S3 together with SQLite still needs the volume. Without the SQLite file the names of all blobs are lost.
 - SQL Server needs `ALTER DATABASE <name> SET ALLOW_SNAPSHOT_ISOLATION ON` once. MariaDB is not supported.
 
@@ -180,6 +185,8 @@ The restored store can be of another kind, for example S3 and PostgreSQL instead
 ## Upgrading from Earlier Versions
 
 The first start of a version with file shares and Data Lake changes the database. **Earlier versions cannot open the store after that**, so back up the volume first. Versions without the command `backup` need a copy of the volume while the container is stopped.
+
+The version with readable names in S3 changes the database once more, also for stores on disk. Objects that exist already keep their names under `chunks/` and stay readable. To give them the new names, make a backup and restore it into an empty store. With millions of objects in S3, the first start can take minutes, and the ports open only after it. An interrupted upgrade starts over at the next start.
 
 Options that earlier versions ignored are refused now, for example an encryption scope. A client that sends one gets the error `UnsupportedHeader` with the name of the option.
 

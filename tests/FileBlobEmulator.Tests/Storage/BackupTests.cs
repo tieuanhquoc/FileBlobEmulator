@@ -64,7 +64,9 @@ public sealed class BackupTests : IDisposable
         var stored = server.Database.Column(
             "SELECT tables.name || '.' || columns.name FROM sqlite_master AS tables, pragma_table_info(tables.name) AS columns WHERE tables.type = 'table'");
         // These belong to one store, or are made from the name in the column next to them.
-        stored.RemoveWhere(column => column.Split('.')[0] is "meta" or "writer" or "pending_deletes" or "sqlite_sequence");
+        stored.RemoveWhere(column => column.Split('.')[0] is "meta" or "writer" or "pending_deletes" or "sqlite_sequence" or "content_places");
+        // Where the content is. A restored store has its own places.
+        stored.ExceptWith(["containers.place_id", "chunks.place_id", "chunks.object_key"]);
         stored.ExceptWith(["blobs.full_name", "blocks.full_name", "entities.full_partition", "entities.full_row", "tables.name", "share_items.name", "messages.sequence"]);
         var saved = BackupFiles.Columns(_backup);
         saved.Remove("chunks.sha256");
