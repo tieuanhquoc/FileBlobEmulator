@@ -12,20 +12,12 @@ services:
     # Time to finish what clients are uploading. The server normally needs less than 45 seconds.
     stop_grace_period: 60s
     ports:
-      - "127.0.0.1:10000:10000"
-      - "127.0.0.1:10001:10001"
-      - "127.0.0.1:10002:10002"
-      # The web page.
-      - "127.0.0.1:10003:10003"
-      # File shares, and the static website.
-      - "127.0.0.1:10004:10004"
-      - "127.0.0.1:10005:10005"
-      # Everything on one port for a proxy, see GATEWAY_URL.
+      # Everything on one port. README.md lists the ports of the single services.
       - "127.0.0.1:10006:10006"
     environment:
       BLOB_ACCOUNT_NAME: devstoreaccount1
-      # For example https://storage.example.com. Empty turns the gateway off.
-      GATEWAY_URL: ${GATEWAY_URL:-}
+      # Behind a proxy for example https://storage.example.com.
+      GATEWAY_URL: ${GATEWAY_URL:-http://storage.localhost:10006}
       # The public key of the storage emulator. Use another one when others can reach the ports.
       BLOB_ACCOUNT_KEY: ${BLOB_ACCOUNT_KEY:-Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==}
       METADATA_STORE: postgres

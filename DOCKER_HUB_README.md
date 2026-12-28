@@ -11,40 +11,59 @@ An emulator for **Azure Storage** (blobs, Data Lake Gen2, file shares, queues an
 
 ```bash
 docker run -d --name storage \
-  -p 127.0.0.1:10000:10000 -p 127.0.0.1:10001:10001 -p 127.0.0.1:10002:10002 \
-  -p 127.0.0.1:10003:10003 -p 127.0.0.1:10004:10004 -p 127.0.0.1:10005:10005 \
+  -p 127.0.0.1:10006:10006 \
+  -e GATEWAY_URL=http://storage.localhost:10006 \
   -e BLOB_ACCOUNT_NAME=devstoreaccount1 \
   -e BLOB_ACCOUNT_KEY=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw== \
   -v storage-data:/app/blob-data \
   tieuanhquoc/fileblobemulator:latest
 ```
 
+One port serves everything, and the host name selects the service, as in Azure. <http://storage.localhost:10006> shows the web page.
+
+`docker ps` also lists `10000-10005/tcp`. Without an arrow, these are only the ports that the image knows, and they are not reachable from your computer.
+
 ## Connect
 
-With the account above and the default ports, the short form works in the Azure SDKs for .NET, Python and JavaScript:
+```
+DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=http://<name>.blob.core.storage.localhost:10006;QueueEndpoint=http://<name>.queue.core.storage.localhost:10006;TableEndpoint=http://<name>.table.core.storage.localhost:10006;FileEndpoint=http://<name>.file.core.storage.localhost:10006;
+```
+
+This connection string works in all Azure SDKs and the Azure CLI. The *Connection* page of the web page shows it ready to copy, without the key and the file shares. The address for Data Lake is `http://<name>.dfs.core.storage.localhost:10006`.
+
+Names that end in `.localhost` lead to your own computer in every browser, on macOS and on most Linux systems. Where an application does not find them, for example on Windows or in another container, use the ports below.
+
+### One Port per Service
+
+Applications that use `UseDevelopmentStorage=true`, or are set up for Azurite, expect every service on a port of its own. These ports are always there. Publish the ones you need, in addition to the gateway or instead of it:
+
+| Port | Service | Address |
+|------|---------|---------|
+| 10000 | Blobs and Data Lake | `http://127.0.0.1:10000/<name>` |
+| 10001 | Queues | `http://127.0.0.1:10001/<name>` |
+| 10002 | Tables | `http://127.0.0.1:10002/<name>` |
+| 10003 | Web page | `http://localhost:10003` |
+| 10004 | File shares | `http://127.0.0.1:10004/<name>` |
+| 10005 | Static website | `http://localhost:10005` |
+
+For example `-p 127.0.0.1:10000:10000 -p 127.0.0.1:10001:10001 -p 127.0.0.1:10002:10002`. Then this is enough in the SDKs for .NET, Python and JavaScript, with the account above:
 
 ```
 UseDevelopmentStorage=true
 ```
 
-The long form works everywhere. It is needed for file shares, another account, other ports and the SDK for Go:
-
-```
-DefaultEndpointsProtocol=http;AccountName=<name>;AccountKey=<key>;BlobEndpoint=http://127.0.0.1:10000/<name>;QueueEndpoint=http://127.0.0.1:10001/<name>;TableEndpoint=http://127.0.0.1:10002/<name>;FileEndpoint=http://127.0.0.1:10004/<name>;
-```
-
-Data Lake has no port of its own. Its SDKs use the address of the blob service, `http://127.0.0.1:10000/<name>`.
+File shares, another account and the SDK for Go need the addresses of the table in the connection string. A container in the same Docker network reaches the ports without publishing them, for example `http://storage:10000/<name>`.
 
 ## Web Page
 
 ![Blobs of a container with the preview of a JSON file](https://raw.githubusercontent.com/tieuanhquoc/FileBlobEmulator/master/docs/images/web-page-blobs.png)
 
-Open <http://localhost:10003> and sign in with the account key or a connection string. The page shows and changes containers, blobs, queues and tables: upload and download, metadata, tags, snapshots, SAS links, messages and entities with their types.
+Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, blobs, queues and tables: upload and download, metadata, tags, snapshots, SAS links, messages and entities with their types.
 
 - The key is checked by the server and is not kept in the browser. Signing in ends when the server restarts, or after 12 hours without use.
 - The page has the rights of the account key. Publish the port only where you would also give out the key, and use HTTPS when others can listen.
 - A proxy in front of it has to pass on the `Host` header unchanged. Otherwise the server takes the requests for those of a foreign page and refuses them.
-- When Docker publishes the services under other ports, enter those on the *Connection* page. SAS links and copied addresses use them then.
+- Without a gateway, when Docker publishes the services under other ports, enter those on the *Connection* page. SAS links and copied addresses use them then.
 
 ## Environment Variables
 
