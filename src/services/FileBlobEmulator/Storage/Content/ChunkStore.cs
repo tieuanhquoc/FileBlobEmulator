@@ -28,6 +28,12 @@ public sealed class ChunkStore : IAsyncDisposable
         _released = new ReleasedChunks(content, database, _pins, logger);
     }
 
+    /// <summary>
+    /// People can look into the store and see containers and folders. A directory without files has no content, so there
+    /// it needs a small one to be seen.
+    /// </summary>
+    public bool ShowsNames => _places is not null;
+
     /// <summary>Streams a body to a new chunk. When this returns, the content is on stable storage.</summary>
     /// <param name="owner">What the content belongs to.</param>
     /// <param name="body">Content to store.</param>

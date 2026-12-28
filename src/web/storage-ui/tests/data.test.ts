@@ -3,8 +3,10 @@ import { type EdmType, isValid, parseKeepingNumbers, toEntity, toJson } from "@/
 import { request, RequestError, toProblem } from "@/api/problem";
 import { parseCredentials } from "@/api/session";
 import { decodeMessage } from "@/lib/decode-message";
+import type { Entry } from "@/api/blobs";
+import { deletionSteps, mergeFolders } from "@/lib/folders";
 import { formatAge, formatSize } from "@/lib/format";
-import { canBeText, crumbsOf, isMetadata, lastPart, nameRules, parsePairs } from "@/lib/names";
+import { canBeText, crumbsOf, isPathPart, isMetadata, lastPart, nameRules, parsePairs } from "@/lib/names";
 import { runAll } from "@/lib/run-all";
 import { endpointAt, isAddress, linkAt } from "@/lib/service-address";
 
@@ -72,6 +74,33 @@ describe("names", () => {
         expect(parsePairs("a=1\nwrong", isMetadata).wrong).toBe("wrong");
         expect(parsePairs("a=1\na=2", isMetadata).wrong).toBe("a=2");
         expect(parsePairs("a=Hóa đơn", isMetadata).wrong).toBe("a=Hóa đơn");
+    });
+});
+
+describe("folders", () => {
+    const folder = (name: string, isStored: boolean): Entry => ({ kind: "folder", name, isStored });
+    const blob = (name: string) => ({ kind: "blob", name }) as Entry;
+
+    test("are shown once, also when their two halves are apart", () => {
+        const entries = [folder("docs/", true), blob("docs-old"), blob("docs"), folder("docs/", false), folder("implied/", false)];
+        expect(mergeFolders(entries)).toEqual([folder("docs/", true), blob("docs-old"), blob("docs"), folder("implied/", false)]);
+    });
+
+    test("are deleted after what is in them, and a blob with the same name stays", () => {
+        const below = [
+            { name: "docs/a", isFolder: true },
+            { name: "docs/a/b", isFolder: true },
+            { name: "docs/a/b/c.txt", isFolder: false },
+        ];
+        expect(deletionSteps([folder("docs/", true), folder("implied/", false), blob("x.txt")], below)).toEqual({
+            blobs: ["x.txt", "docs/a/b/c.txt"],
+            folders: ["docs/a/b", "docs/a", "docs"],
+        });
+    });
+
+    test("cannot have names that change their address", () => {
+        expect(["a", "Hóa đơn #1?%", "a.b", "...", "\\"].filter((name) => !isPathPart(name))).toEqual([]);
+        expect(["", ".", "..", "a/b", "/", "a\nb"].filter(isPathPart)).toEqual([]);
     });
 });
 

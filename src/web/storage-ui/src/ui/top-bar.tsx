@@ -32,7 +32,7 @@ export function TopBar({ crumbs, onRefresh, isRefreshing, children }: TopBarProp
                     </Fragment>
                 ))}
             </nav>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
                 {onRefresh && (
                     <ButtonUtility
                         icon={<RefreshCw01 data-icon className={cx(isRefreshing && "animate-spin")} />}

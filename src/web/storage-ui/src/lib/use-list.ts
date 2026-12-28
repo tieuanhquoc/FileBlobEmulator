@@ -16,6 +16,7 @@ export function useList<T>(key: QueryKey, load: (next: string | undefined, signa
         isLoading: query.isPending,
         isRefreshing: query.isRefetching,
         error: query.error,
+        onRetry: () => void query.refetch(),
         onMore: query.hasNextPage ? () => void query.fetchNextPage() : undefined,
         isLoadingMore: query.isFetchingNextPage,
     };

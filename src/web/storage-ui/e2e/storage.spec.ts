@@ -10,7 +10,8 @@ const row = (page: Page, text: string) => page.getByRole("row").filter({ has: pa
 const blobIsLoaded = (page: Page, name: string) =>
     page.waitForResponse((response) => response.url().includes(`prefix=${name}`) && response.request().method() === "GET");
 
-const deleteSelected = (page: Page) => page.getByRole("toolbar", { name: "Selected rows" }).getByRole("button", { name: "Delete" }).click();
+const inSelection = (page: Page, button: string) => page.getByRole("toolbar", { name: "Selected rows" }).getByRole("button", { name: button }).click();
+const deleteSelected = (page: Page) => inSelection(page, "Delete");
 
 test.describe("signing in", () => {
     test("refuses a wrong key and accepts a connection string", async ({ page, server }) => {
@@ -578,6 +579,186 @@ test.describe("blobs", () => {
         expect(await server.readBlob(name, "keep.txt")).toBe("keep.txt");
     });
 
+    test("creates folders that stay when they are empty", async ({ storage: page, server }) => {
+        const name = await server.newContainer();
+        // Both sort between the folder itself and what is in it.
+        for (const blob of ["docs-old.txt", "docs.txt"]) await server.putBlob(name, blob, blob);
+        const create = async (folder: string) => {
+            await page.getByRole("button", { name: "New folder" }).click();
+            await page.getByRole("dialog").getByRole("textbox", { name: "Name" }).fill(folder);
+            await page.getByRole("dialog").getByRole("button", { name: "Create folder" }).click();
+        };
+        await page.goto(`${server.url}/containers/${name}`);
+        await page.getByRole("button", { name: "New folder" }).click();
+        await page.getByRole("dialog").getByRole("textbox", { name: "Name" }).fill("a/b");
+        await expect(page.getByRole("dialog").getByRole("button", { name: "Create folder" })).toBeDisabled();
+        await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+
+        await create("docs");
+        await expect(row(page, "docs")).toHaveCount(1);
+        await create("docs");
+        await expect(page.getByRole("dialog")).toContainText("A folder or blob with this name exists already");
+        await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+
+        await row(page, "docs").click();
+        await expect(page.getByText("This folder is empty")).toBeVisible();
+        const inner = "Hóa đơn #1?%+";
+        await create(inner);
+        await row(page, inner).click();
+        await expect(page.getByText("This folder is empty")).toBeVisible();
+        await page.locator("input[type=file]").first().setInputFiles([{ name: "in.txt", mimeType: "text/plain", buffer: Buffer.from("inside") }]);
+        await expect(row(page, "in.txt")).toBeVisible();
+        expect(await server.readBlob(name, `docs/${inner}/in.txt`)).toBe("inside");
+
+        await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name }).click();
+        await expect(page.getByText("3 shown")).toBeVisible();
+        await expect(row(page, "docs")).toHaveCount(1);
+        await row(page, "docs").locator("label").click();
+        await deleteSelected(page);
+        await page.getByRole("dialog").getByRole("button", { name: "Delete 1 item" }).click();
+        await expect(page.getByText("Deleted 3 items")).toBeVisible();
+        await expect(page.getByText("2 shown")).toBeVisible();
+    });
+
+    test("keeps a blob that has the name of a deleted folder", async ({ storage: page, server }) => {
+        const name = await server.newContainer();
+        await server.putBlob(name, "same", "content");
+        await server.putBlob(name, "same/in.txt", "x");
+        await page.goto(`${server.url}/containers/${name}`);
+        // Folders are above the blobs.
+        await row(page, "same").first().locator("label").click();
+        await deleteSelected(page);
+        await page.getByRole("dialog").getByRole("button", { name: "Delete 1 item" }).click();
+        await expect(page.getByText("Deleted 1 blob")).toBeVisible();
+        await expect(page.getByText("1 shown")).toBeVisible();
+        expect(await server.readBlob(name, "same")).toBe("content");
+    });
+
+    test("renames blobs and folders", async ({ storage: page, server }) => {
+        const name = await server.newContainer();
+        const odd = "Hóa đơn #1?%+";
+        await server.putBlob(name, "a.txt", "a");
+        await server.putBlob(name, "taken.txt", "taken");
+        await server.putBlob(name, "plain/in.txt", "plain");
+        await server.send("PUT", `blob/${server.account}/${name}/made?resource=directory`);
+        await server.putBlob(name, "made/deep/in.txt", "made");
+        // Other tools create a folder like this.
+        await server.send("PUT", `blob/${server.account}/${name}/marked`, { "x-ms-blob-type": "BlockBlob", "x-ms-meta-hdi_isfolder": "true" });
+        await server.putBlob(name, "marked/in.txt", "marked");
+        const dialog = page.getByRole("dialog", { name: /^Rename/ });
+        const rename = async (from: string, to: string) => {
+            await row(page, from).locator("label").click();
+            await inSelection(page, "Rename");
+            await expect(dialog.getByRole("textbox", { name: "Name" })).toHaveValue(from);
+            await expect(dialog.getByRole("button", { name: "Rename" })).toBeDisabled();
+            await dialog.getByRole("textbox", { name: "Name" }).fill(to);
+            await dialog.getByRole("button", { name: "Rename" }).click();
+        };
+
+        await page.goto(`${server.url}/containers/${name}?blob=a.txt`);
+        await rename("a.txt", odd);
+        await expect(row(page, odd)).toHaveCount(1);
+        await expect(row(page, "a.txt")).toHaveCount(0);
+        // The open blob stays open under its new name.
+        await expect(page.getByRole("heading", { name: odd })).toBeVisible();
+        expect(await server.readBlob(name, odd)).toBe("a");
+
+        for (const folder of ["plain", "made", "marked"]) {
+            await rename(folder, `${folder} ${odd}`);
+            await expect(row(page, `${folder} ${odd}`)).toHaveCount(1);
+            await expect(row(page, folder)).toHaveCount(0);
+        }
+        expect(await server.readBlob(name, `plain ${odd}/in.txt`)).toBe("plain");
+        expect(await server.readBlob(name, `made ${odd}/deep/in.txt`)).toBe("made");
+        expect(await server.readBlob(name, `marked ${odd}/in.txt`)).toBe("marked");
+
+        await rename(odd, "taken.txt");
+        await expect(dialog).toContainText("A folder or blob with this name exists already");
+        expect(await server.readBlob(name, "taken.txt")).toBe("taken");
+        expect(await server.readBlob(name, odd)).toBe("a");
+    });
+
+    test("moves blobs and folders, also to another container", async ({ storage: page, server }) => {
+        const [name, other] = [await server.newContainer(), await server.newContainer()];
+        for (const blob of ["a.txt", "docs/in.txt", "target/b.txt", "both.txt", "target/both.txt"]) await server.putBlob(name, blob, blob);
+        await server.putBlob(other, "far away/x.txt", "x");
+        const dialog = page.getByRole("dialog", { name: /^Move/ });
+        const choose = async (...names: string[]) => {
+            for (const one of names) await row(page, one).locator("label").click();
+            await inSelection(page, "Move");
+            await expect(dialog.getByRole("button", { name: "Move here" })).toBeDisabled();
+        };
+        await page.goto(`${server.url}/containers/${name}`);
+
+        await choose("a.txt", "docs", "both.txt");
+        // Not into itself.
+        await expect(dialog.getByRole("button", { name: "target" })).toBeVisible();
+        await expect(dialog.getByRole("button", { name: "docs" })).toHaveCount(0);
+        await dialog.getByRole("button", { name: "target" }).click();
+        await dialog.getByRole("button", { name: "Move here" }).click();
+        await expect(page.getByText("Moved 2 items")).toBeVisible();
+        await expect(page.getByText("1 item left")).toBeVisible();
+        expect(await server.readBlob(name, "both.txt")).toBe("both.txt");
+        expect(await server.readBlob(name, "target/both.txt")).toBe("target/both.txt");
+        expect(await server.readBlob(name, "target/a.txt")).toBe("a.txt");
+        expect(await server.readBlob(name, "target/docs/in.txt")).toBe("docs/in.txt");
+
+        await choose("target");
+        await dialog.getByRole("navigation", { name: "Move to" }).getByRole("button", { name: "Containers" }).click();
+        await dialog.getByRole("button", { name: other }).click();
+        await dialog.getByRole("button", { name: "far away" }).click();
+        await expect(dialog.getByText("No folders in here.")).toBeVisible();
+        await dialog.getByRole("button", { name: "Move here" }).click();
+        await expect(row(page, "target")).toHaveCount(0);
+        expect(await server.readBlob(other, "far away/target/docs/in.txt")).toBe("docs/in.txt");
+        await page.goto(`${server.url}/containers/${other}?path=far+away%2F`);
+        await expect(row(page, "target")).toHaveCount(1);
+    });
+
+    test("renames and moves what a search found in another folder", async ({ storage: page, server }) => {
+        const name = await server.newContainer();
+        for (const blob of ["docs/in.txt", "docs/other.txt", "top.txt"]) await server.putBlob(name, blob, blob);
+        const search = page.getByRole("textbox", { name: "Find by start of name" });
+        const dialog = page.getByRole("dialog");
+        await page.goto(`${server.url}/containers/${name}`);
+        await search.fill("docs/in");
+        await row(page, "in.txt").locator("label").click();
+        await inSelection(page, "Rename");
+        await dialog.getByRole("textbox", { name: "Name" }).fill("new.txt");
+        await dialog.getByRole("button", { name: "Rename" }).click();
+        // The page goes to the folder where the blob is.
+        await expect(row(page, "new.txt")).toHaveCount(1);
+        await expect(row(page, "other.txt")).toHaveCount(1);
+        expect(await server.readBlob(name, "docs/new.txt")).toBe("docs/in.txt");
+
+        await page.goto(`${server.url}/containers/${name}`);
+        await search.fill("docs/new");
+        await row(page, "new.txt").locator("label").click();
+        await inSelection(page, "Move");
+        const place = dialog.getByRole("navigation", { name: "Move to" });
+        await expect(place.getByText("docs", { exact: true })).toHaveAttribute("aria-current", "location");
+        await place.getByRole("button", { name }).click();
+        await dialog.getByRole("button", { name: "Move here" }).click();
+        await expect(page.getByText("Moved 1 item")).toBeVisible();
+        expect(await server.readBlob(name, "new.txt")).toBe("docs/in.txt");
+    });
+
+    test("does not take a blob for the folder with the same name", async ({ storage: page, server }) => {
+        const name = await server.newContainer();
+        await server.putBlob(name, "same", "content");
+        await server.putBlob(name, "same/in.txt", "x");
+        await page.goto(`${server.url}/containers/${name}`);
+        // Folders are above the blobs.
+        await row(page, "same").first().locator("label").click();
+        await inSelection(page, "Rename");
+        const dialog = page.getByRole("dialog", { name: "Rename folder" });
+        await dialog.getByRole("textbox", { name: "Name" }).fill("new");
+        await dialog.getByRole("button", { name: "Rename" }).click();
+        await expect(dialog).toContainText("A folder and a blob cannot have the same name");
+        expect(await server.readBlob(name, "same")).toBe("content");
+        expect(await server.readBlob(name, "same/in.txt")).toBe("x");
+    });
+
     test("goes on with the others when one cannot be deleted", async ({ storage: page, server }) => {
         const name = await server.newContainer();
         await server.putBlob(name, "free.txt", "1");
@@ -748,6 +929,7 @@ test("works on a narrow screen", async ({ storage: page, server }) => {
     await expect(dialog.getByText("text/plain")).toBeVisible();
     await dialog.getByRole("button", { name: "Close" }).click();
     await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Upload", exact: true })).toBeInViewport({ ratio: 1 });
     await page.getByRole("button", { name: "Open navigation" }).click();
     await dialog.getByRole("link", { name: "Connection" }).click();
     await expect(page.getByRole("heading", { name: "Connection", level: 1 })).toBeVisible();

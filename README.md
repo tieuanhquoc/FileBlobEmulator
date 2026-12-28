@@ -134,7 +134,7 @@ File shares, another account and the SDK for Go need the addresses of the table 
 
 ![Blobs of a container with the preview of a JSON file](docs/images/web-page-blobs.png)
 
-Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, blobs, queues and tables: upload and download, metadata, tags, snapshots, SAS links, messages and entities with their types.
+Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, folders, blobs, queues and tables: upload and download, renaming and moving, also to another container, metadata, tags, snapshots, SAS links, messages and entities with their types.
 
 - The key is checked by the server and is not kept in the browser. Signing in ends when the server restarts, or after 12 hours without use.
 - The page has the rights of the account key. Publish the port only where you would also give out the key, and use HTTPS when others can listen.
@@ -397,13 +397,15 @@ my-bucket/emulator/                                  S3_PREFIX
 ├── invoices/                                        container
 │   └── 2026/12/
 │       ├── january.pdf~3f2a9c4e8b7d4f1a9e6c5b2d8a7f0e13
-│       └── video.mp4~parts/9b1e…                    one object per block
+│       ├── video.mp4~parts/9b1e…                    one object per block
+│       └── receipts/~c04d…                          folder that was created
 └── _shares/team/plan.docx~parts/51c7…               file share
 ```
 
 - A blob that was uploaded in one request is one object, and downloading it from S3 gives the file. Everything written in parts is several objects in a folder `~parts`: blobs that an SDK splits into blocks, append and page blobs, files of Data Lake and file shares. Read those through the server.
 - The id at the end is new for every upload. An object is never changed, because snapshots, versions and copies may use the one from before.
-- The names are only there for people. The database knows which object belongs to which blob, so **renaming, moving or deleting objects in S3 loses content**. An object keeps its name when its blob is renamed or copied.
+- A folder that is created in the web page or through Data Lake appears in S3 at once, by a small object that is deleted together with it. All other folders appear while something is in them: those that only come from the names of blobs, that were made on the way to a file, that a tool uploaded as an empty blob, or that existed before version 1.2.
+- The names are only there for people. The database knows which object belongs to which blob, so **renaming, moving or deleting objects in S3 loses content**. An object stays in its folder and bucket when its blob or folder is renamed, moved or copied, also to another container. Before you delete a bucket, make sure that nothing refers to it any more.
 - Characters that S3 or its tools handle badly, such as `%` and `\`, become `_`, and very long names are cut.
 
 **A bucket for a container:** in the web page, type the name of an existing bucket into *Bucket* when you create the container, or later in its *Details*. The server writes a test object there first and refuses a bucket that it cannot use. No restart is needed.
@@ -530,13 +532,17 @@ The migration tool copies a storage account or S3 buckets to a running FileBlobE
 ```bash
 export MIGRATION_SOURCE="<connection string, URL with a SAS, or s3://bucket>"
 export MIGRATION_TARGET="<connection string of FileBlobEmulator>"
-dotnet run --project src/tools/StorageMigrator -- --dry-run
-dotnet run --project src/tools/StorageMigrator
+docker run --rm -e MIGRATION_SOURCE -e MIGRATION_TARGET -v "$PWD":/work -w /work \
+  --entrypoint migrate ghcr.io/tieuanhquoc/fileblobemulator:latest --dry-run
+docker run --rm -e MIGRATION_SOURCE -e MIGRATION_TARGET -v "$PWD":/work -w /work \
+  --entrypoint migrate ghcr.io/tieuanhquoc/fileblobemulator:latest
 ```
+
+The tool is in the image since version 1.2. From source, it is `dotnet run --project src/tools/StorageMigrator -- --dry-run`. In a container, `localhost` is the container itself, so both connection strings need addresses that can be reached from there. For the target, use the addresses of the services with their own ports, such as `http://<host>:10000/<account>`, and not the gateway with `GATEWAY_ROUTING=path`: the tool was not tried through it. For S3, pass the variables of AWS in the same way, for example `-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_REGION -e AWS_ENDPOINT_URL_S3`.
 
 `--dry-run` counts everything and names what cannot be copied. `--help` lists all options.
 
-To move with only a short interruption, copy while the applications still use the source, stop them, run the same command again for what has changed, and give them the new connection string. The file `storage-migration.jsonl` in the current directory remembers what was copied. It contains names, but no keys.
+To move with only a short interruption, copy while the applications still use the source, stop them, run the same command again for what has changed, and give them the new connection string. The file `storage-migration.jsonl` in the current directory remembers what was copied, which is why the container gets that directory. It contains names, but no keys.
 
 | Source | Copied | Not copied |
 |--------|--------|------------|

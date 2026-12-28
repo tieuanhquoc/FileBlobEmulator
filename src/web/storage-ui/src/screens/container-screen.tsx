@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Download01, InfoCircle, SearchLg, Trash01, UploadCloud02 } from "@untitledui/icons";
+import { CornerUpRight, Download01, Edit01, FolderPlus, InfoCircle, SearchLg, Trash01, UploadCloud02 } from "@untitledui/icons";
 import { DropZone, FileTrigger, type SortDescriptor } from "react-aria-components";
-import { blobUrl, deleteBlob, type Entry, listEntries, listNames } from "@/api/blobs";
+import { blobUrl, createFolder, deleteBlob, type Entry, listBelow, listEntries, moveEntry, type Place } from "@/api/blobs";
 import { Badge } from "@/components/base/badges/badges";
 import { Button } from "@/components/base/buttons/button";
 import { Input } from "@/components/base/input/input";
 import { containerKey } from "@/lib/blob-keys";
 import { type NamedFile, readDropped } from "@/lib/dropped-files";
 import { countOf, formatAge, formatSize, formatTime } from "@/lib/format";
+import { deletionSteps, mergeFolders } from "@/lib/folders";
 import { crumbsOf, lastPart } from "@/lib/names";
 import { runAll } from "@/lib/run-all";
 import { useSession } from "@/lib/session-context";
-import { showResult } from "@/lib/toast";
+import { showDone, showResult } from "@/lib/toast";
 import { useUploadQueue } from "@/lib/upload-context";
 import { useAddress } from "@/lib/use-address";
 import { useDebounced } from "@/lib/use-debounced";
@@ -23,8 +24,11 @@ import { ErrorMessage, Message } from "@/ui/message";
 import { SelectionBar } from "@/ui/selection-bar";
 import { Body, Card, CardBar, TopBar } from "@/ui/top-bar";
 import { BlobPanel } from "./blob-panel";
+import { useHasBuckets } from "./bucket-choice";
 import { ContainerPanel } from "./container-panel";
 import { FileIcon } from "./file-icon";
+import { MoveDialog } from "./move-dialog";
+import { PathNameDialog } from "./path-name-dialog";
 import { LeaseBadge, NameCell } from "./resource-list";
 
 const columns: Column<Entry>[] = [
@@ -104,12 +108,17 @@ export function ContainerScreen({ name }: { name: string }) {
     const [search, setSearch] = useState("");
     const [sort, setSort] = useState<SortDescriptor>({ column: "name", direction: "ascending" });
     const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-    const [isDeleting, setIsDeleting] = useState(false);
+    const [dialog, setDialog] = useState<"folder" | "rename" | "move" | "delete">();
+    const closeDialog = () => setDialog(undefined);
+    const isInS3 = useHasBuckets();
     const searched = useDebounced(search);
     const prefix = path + searched;
-    const { rows, isLoading, isRefreshing, error, onMore, isLoadingMore } = useList(containerKey(name, "list", prefix), (next, signal) =>
+    // A search with a slash shows what is in another folder than the open one.
+    const shown: Place = { container: name, path: prefix.slice(0, prefix.lastIndexOf("/") + 1) };
+    const { rows: entries, isLoading, isRefreshing, error, onMore, isLoadingMore } = useList(containerKey(name, "list", prefix), (next, signal) =>
         listEntries(account, name, prefix, next, signal),
     );
+    const rows = useMemo(() => mergeFolders(entries), [entries]);
 
     useEffect(() => {
         setSearch("");
@@ -131,15 +140,50 @@ export function ContainerScreen({ name }: { name: string }) {
 
     const chosen = useMemo(() => rows.filter((row) => selected.has(row.name)), [rows, selected]);
     const hasFolder = chosen.some(isFolder);
+    const only = chosen.length === 1 ? chosen[0] : undefined;
+    const moveText = `Snapshots go along, and nothing is replaced.${isInS3 ? " In S3 the content stays in its old folder and bucket." : ""}`;
+
+    const createNamed = async (folder: string) => {
+        await createFolder(account, name, path + folder);
+        // A search could hide the new folder.
+        setSearch("");
+        await refresh();
+        showDone(`Created ${folder}`);
+    };
+
+    const renameSelected = async (newName: string) => {
+        if (!only) return;
+        await moveEntry(account, name, only, shown, newName);
+        setSelected(new Set());
+        // The search could hide the new name, and the folder can be another than the open one.
+        setSearch("");
+        const folder: Record<string, string> = shown.path ? { path: shown.path } : {};
+        if (openBlob === only.name) show({ ...folder, blob: shown.path + newName });
+        else if (shown.path !== path) show(folder);
+        await refresh();
+        showDone(`Renamed to ${newName}`);
+    };
+
+    const moveSelected = async (to: Place) => {
+        const result = await runAll(chosen, nameOf, (entry) => moveEntry(account, name, entry, to, lastPart(entry.name)));
+        setSelected(new Set());
+        if (openBlob && chosen.some((entry) => entry.name === openBlob)) close();
+        await Promise.all([refresh(), client.invalidateQueries({ queryKey: containerKey(to.container) })]);
+        showResult(result, "Moved", "item");
+    };
 
     const deleteSelected = async () => {
-        const inFolders = await Promise.all(chosen.filter(isFolder).map((folder) => listNames(account, name, folder.name)));
-        const names = [...chosen.filter((entry) => !isFolder(entry)).map(nameOf), ...inFolders.flat()];
-        const result = await runAll(names, String, (blob) => deleteBlob(account, name, blob));
+        const below = await Promise.all(chosen.filter(isFolder).map((folder) => listBelow(account, name, folder.name)));
+        const steps = deletionSteps(chosen, below.flat());
+        const remove = (blob: string) => deleteBlob(account, name, blob);
+        const blobs = await runAll(steps.blobs, String, remove);
+        // One at a time, because a folder has to be gone before the one around it.
+        const folders = await runAll(steps.folders, String, remove, 1);
         setSelected(new Set());
-        if (openBlob && names.includes(openBlob)) close();
+        if (openBlob && steps.blobs.includes(openBlob)) close();
         await refresh();
-        showResult(result, "Deleted", "blob");
+        const result = { done: blobs.done + folders.done, failed: [...blobs.failed, ...folders.failed] };
+        showResult(result, "Deleted", steps.folders.length ? "item" : "blob");
     };
 
     const base = `/containers/${name}`;
@@ -150,6 +194,9 @@ export function ContainerScreen({ name }: { name: string }) {
             <TopBar crumbs={[{ name: "Containers", href: "/containers" }, { name, href: base }, ...folders]} onRefresh={() => void refresh()} isRefreshing={isRefreshing}>
                 <Button size="sm" color="secondary" iconLeading={InfoCircle} onPress={() => (isDetails ? close() : show({ ...here, details: "1" }))}>
                     Details
+                </Button>
+                <Button size="sm" color="secondary" iconLeading={FolderPlus} onPress={() => setDialog("folder")}>
+                    New folder
                 </Button>
                 {uploadButton("Upload")}
             </TopBar>
@@ -228,7 +275,15 @@ export function ContainerScreen({ name }: { name: string }) {
                                             Download
                                         </Button>
                                     )}
-                                    <Button size="xs" color="secondary-destructive" iconLeading={Trash01} onPress={() => setIsDeleting(true)}>
+                                    {only && (
+                                        <Button size="xs" color="secondary" iconLeading={Edit01} onPress={() => setDialog("rename")}>
+                                            Rename
+                                        </Button>
+                                    )}
+                                    <Button size="xs" color="secondary" iconLeading={CornerUpRight} onPress={() => setDialog("move")}>
+                                        Move
+                                    </Button>
+                                    <Button size="xs" color="secondary-destructive" iconLeading={Trash01} onPress={() => setDialog("delete")}>
                                         Delete
                                     </Button>
                                 </SelectionBar>
@@ -247,13 +302,35 @@ export function ContainerScreen({ name }: { name: string }) {
                     isDetails && <ContainerPanel name={name} onClose={close} />
                 )}
             </Body>
-            {isDeleting && (
+            {dialog === "folder" && (
+                <PathNameDialog title="New folder" text={`In ${name}/${path}`} submitLabel="Create folder" onSubmit={createNamed} onClose={closeDialog} />
+            )}
+            {dialog === "rename" && only && (
+                <PathNameDialog
+                    title={`Rename ${only.kind}`}
+                    text={`${moveText}${only.kind === "folder" ? " Everything in the folder goes along." : ""}`}
+                    submitLabel="Rename"
+                    current={lastPart(only.name)}
+                    onSubmit={renameSelected}
+                    onClose={closeDialog}
+                />
+            )}
+            {dialog === "move" && (
+                <MoveDialog
+                    from={shown}
+                    chosen={chosen}
+                    text={`Open the folder where it should go. ${moveText}`}
+                    onMove={moveSelected}
+                    onClose={closeDialog}
+                />
+            )}
+            {dialog === "delete" && (
                 <DeleteDialog
                     title={`Delete ${countOf(chosen.length, "item")}?`}
                     text={hasFolder ? "Folders are deleted with everything inside. This cannot be undone." : "Snapshots are deleted too. This cannot be undone."}
                     submitLabel={`Delete ${countOf(chosen.length, "item")}`}
                     onDelete={deleteSelected}
-                    onClose={() => setIsDeleting(false)}
+                    onClose={closeDialog}
                 />
             )}
         </>
