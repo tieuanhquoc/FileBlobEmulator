@@ -1,10 +1,11 @@
-import { BlobExistsError, type UploadOptions } from "@/api/blobs";
+import { FileExistsError, type UploadOptions } from "@/api/entries";
 import { isAbort, toProblem } from "@/api/problem";
+import type { FileStore } from "./file-store";
 
 export interface Upload {
     id: number;
-    container: string;
-    /** Name of the blob, with its folders. */
+    store: Pick<FileStore, "key" | "upload">;
+    /** With its folders. */
     name: string;
     file: File;
     /** "exists" waits for the person to decide, so that nothing is overwritten by accident. */
@@ -40,13 +41,13 @@ export class UploadQueue {
 
     readonly getSnapshot = (): readonly Upload[] => this.uploads;
 
-    add(container: string, files: { name: string; file: File }[]): void {
-        const added = files.map(({ name, file }): Upload => ({ id: ++this.lastId, container, name, file, state: "waiting", sent: 0 }));
+    add(store: Upload["store"], files: { name: string; file: File }[]): void {
+        const added = files.map(({ name, file }): Upload => ({ id: ++this.lastId, store, name, file, state: "waiting", sent: 0 }));
         this.set([...this.uploads, ...added]);
         this.startNext();
     }
 
-    /** Sends a file again that stopped because of an existing blob or an error. */
+    /** Sends a file again that stopped because its name exists or because of an error. */
     retry(id: number, replace = this.allowedToReplace.has(id)): void {
         if (replace) this.allowedToReplace.add(id);
         this.change(id, { state: "waiting", sent: 0, problem: undefined });
@@ -86,7 +87,7 @@ export class UploadQueue {
             this.sent.push(upload);
             this.onSent(upload);
         } catch (error) {
-            if (error instanceof BlobExistsError) this.change(id, { state: "exists" });
+            if (error instanceof FileExistsError) this.change(id, { state: "exists" });
             else if (!isAbort(error)) this.change(id, { state: "failed", problem: toProblem(error).text });
         } finally {
             this.running.delete(id);

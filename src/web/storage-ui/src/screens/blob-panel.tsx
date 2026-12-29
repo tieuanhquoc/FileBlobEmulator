@@ -10,7 +10,8 @@ import { Button } from "@/components/base/buttons/button";
 import { ButtonUtility } from "@/components/base/buttons/button-utility";
 import { TextArea } from "@/components/base/textarea/textarea";
 import { containerKey } from "@/lib/blob-keys";
-import { formatSize, formatTime } from "@/lib/format";
+import type { FileStore } from "@/lib/file-store";
+import { formatSize, formatSizeWithBytes, formatTime } from "@/lib/format";
 import { canBeText, formatPairs, isMetadata, isTag, lastPart, parsePairs } from "@/lib/names";
 import { publicBlobUrl } from "@/lib/service-address";
 import { useSession } from "@/lib/session-context";
@@ -20,7 +21,7 @@ import { DeleteDialog } from "@/ui/delete-dialog";
 import { FormDialog } from "@/ui/form-dialog";
 import { Properties, Section } from "@/ui/properties";
 import { SidePanel } from "@/ui/side-panel";
-import { BlobPreview } from "./blob-preview";
+import { FilePreview } from "./file-preview";
 import { FileIcon } from "./file-icon";
 import { LeaseBadge } from "./resource-list";
 import { SasDialog } from "./sas-dialog";
@@ -124,7 +125,8 @@ const tabs = [
     { id: "snapshots", label: "Snapshots" },
 ];
 
-export function BlobPanel({ container, name, onClose }: { container: string; name: string; onClose: () => void }) {
+export function BlobPanel({ store, name, onClose }: { store: FileStore; name: string; onClose: () => void }) {
+    const container = store.name;
     const session = useSession();
     const { account } = session;
     const client = useQueryClient();
@@ -179,7 +181,7 @@ export function BlobPanel({ container, name, onClose }: { container: string; nam
                                         {blob.type}
                                     </Badge>,
                                 ],
-                                ["Size", `${formatSize(blob.size)}${blob.size >= 1024 ? `, ${blob.size.toLocaleString("en")} bytes` : ""}`],
+                                ["Size", formatSizeWithBytes(blob.size)],
                                 ["Content type", blob.contentType || "None"],
                                 ["Modified", formatTime(blob.lastModified)],
                                 ["Lease", blob.isLeased ? <LeaseBadge key="lease" /> : "None"],
@@ -197,7 +199,7 @@ export function BlobPanel({ container, name, onClose }: { container: string; nam
                         </Section>
                     </Tabs.Panel>
                     <Tabs.Panel id="preview" className="flex flex-col gap-3">
-                        <BlobPreview container={container} blob={blob} />
+                        <FilePreview store={store} file={blob} />
                     </Tabs.Panel>
                     <Tabs.Panel id="metadata" className="flex flex-col gap-5">
                         <Section title="Metadata">

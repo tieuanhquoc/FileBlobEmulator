@@ -17,13 +17,13 @@ const item = (kind: ItemKind, name: string, more: Partial<MigrationItem> = {}): 
 const to = (name: string, folder = "", isChosen = true): Choice => ({ to: name, folder, isChosen });
 
 describe("what goes where", () => {
-    const stored = { container: new Set(["here"]), queue: new Set(["here"]), table: new Set(["orders"]) };
+    const stored = { container: new Set(["here"]), queue: new Set(["here"]), table: new Set(["orders"]), share: new Set(["files"]) };
     const notes = (items: MigrationItem[], choices: Record<string, Choice> = {}) => review(items, choices, stored).map(({ note, isWrong }) => `${isWrong ? "! " : ""}${note.split(".")[0]}`);
 
     test("everything keeps its name without a decision", () => {
         const rows = review([item("container", "here"), item("container", "new"), item("table", "Orders"), item("share", "files")], {}, stored);
-        // The page cannot see file shares, and tables ignore the case.
-        expect(rows.map(({ note }) => note)).toEqual(["Exists, new data is added", "New", "Exists, new data is added", ""]);
+        // Tables ignore the case.
+        expect(rows.map(({ note }) => note)).toEqual(["Exists, new data is added", "New", "Exists, new data is added", "Exists, new data is added"]);
         expect(toTargets(rows, {}).map((target) => target.to)).toEqual(["here", "new", "Orders", "files"]);
     });
 

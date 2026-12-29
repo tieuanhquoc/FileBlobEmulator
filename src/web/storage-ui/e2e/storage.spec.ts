@@ -1,16 +1,13 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import { inSelection, row } from "./rows";
 import { expect, signIn, StorageServer, test } from "./server";
-
-/** The row with exactly this text in one of its cells. */
-const row = (page: Page, text: string) => page.getByRole("row").filter({ has: page.getByText(text, { exact: true }) });
 
 /** The page asks for one blob by listing its name. "networkidle" would do as well, but sometimes it never comes. */
 const blobIsLoaded = (page: Page, name: string) =>
     page.waitForResponse((response) => response.url().includes(`prefix=${name}`) && response.request().method() === "GET");
 
-const inSelection = (page: Page, button: string) => page.getByRole("toolbar", { name: "Selected rows" }).getByRole("button", { name: button }).click();
 const deleteSelected = (page: Page) => inSelection(page, "Delete");
 
 test.describe("signing in", () => {

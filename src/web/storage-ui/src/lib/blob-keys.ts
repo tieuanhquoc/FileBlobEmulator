@@ -1,5 +1,5 @@
 import type { QueryKey } from "@tanstack/react-query";
-import { resourceKey } from "./resources";
+import { storeKey } from "./file-store";
 
 /** Everything known about one container. */
-export const containerKey = (container: string, ...rest: unknown[]): QueryKey => resourceKey("containers", "one", container, ...rest);
+export const containerKey = (container: string, ...rest: unknown[]): QueryKey => storeKey("containers", container, ...rest);

@@ -1,4 +1,4 @@
-import { withBase } from "@/lib/base-path";
+import { serverUrl } from "@/lib/base-path";
 import { call } from "./session";
 
 export type ItemKind = "container" | "queue" | "table" | "share";
@@ -70,4 +70,4 @@ export const startMigration = async (input: MigrationInput): Promise<MigrationRu
 export const endMigration = async (): Promise<MigrationRun | null> => toRun(await call("DELETE", path));
 
 /** The complete list of what was not copied, as a text file. */
-export const problemListUrl = (): string => withBase(`${path}/problems`);
+export const problemListUrl = (): string => serverUrl(`${path}/problems`);

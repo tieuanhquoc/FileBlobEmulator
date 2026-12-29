@@ -1,4 +1,4 @@
-import { withBase } from "@/lib/base-path";
+import { serverUrl } from "@/lib/base-path";
 import { request, RequestError } from "./problem";
 
 export interface Session {
@@ -21,7 +21,7 @@ type Answer = ({ signedIn: true } & Session) | { signedIn: false };
 
 /** A request to the server's own routes. Their errors have a text for people and no code. */
 export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const response = await request(withBase(path), {
+    const response = await request(serverUrl(path), {
         method,
         headers: body === undefined ? {} : { "Content-Type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),

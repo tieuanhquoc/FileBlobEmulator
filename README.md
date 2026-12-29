@@ -134,7 +134,7 @@ File shares, another account and the SDK for Go need the addresses of the table 
 
 ![Blobs of a container with the preview of a JSON file](docs/images/web-page-blobs.png)
 
-Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, folders, blobs, queues and tables: upload and download, renaming and moving, also to another container, metadata, tags, snapshots, SAS links, messages and entities with their types. It can also [copy another storage service](#migrate-from-azure-azurite-or-s3) to this one.
+Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, file shares, queues and tables. Files and folders can be uploaded, downloaded, previewed, renamed and moved, blobs also to another container. It edits metadata and tags of blobs, takes snapshots, makes SAS links, and shows messages and entities with their types. It can also [copy another storage service](#migrate-from-azure-azurite-or-s3) to this one.
 
 - The key is checked by the server and is not kept in the browser. Signing in ends when the server restarts, or after 12 hours without use.
 - The page has the rights of the account key. Publish the port only where you would also give out the key, and use HTTPS when others can listen.

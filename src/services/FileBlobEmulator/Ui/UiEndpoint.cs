@@ -38,7 +38,7 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
     private static readonly Grant AccountAccess = new(HasAccountKey: true);
 
     private static readonly (string Prefix, ServiceKind Kind)[] Services =
-        [("blob", ServiceKind.Blob), ("queue", ServiceKind.Queue), ("table", ServiceKind.Table)];
+        [("blob", ServiceKind.Blob), ("queue", ServiceKind.Queue), ("table", ServiceKind.Table), ("file", ServiceKind.File)];
 
     public async Task HandleAsync(HttpContext http, Func<Task> servePage)
     {
@@ -131,6 +131,14 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
         http.Request.Headers.Remove("Origin");
         // The account is always in the path here, whatever name this server is reached by.
         http.Request.Host = http.Request.Host.Port is { } port ? new HostString("localhost", port) : new HostString("localhost");
+        if (kind == ServiceKind.File)
+        {
+            // Without these, "a." means the file "a". The page always means the name it shows, and its links to download a
+            // file or to show a picture cannot send headers.
+            http.Request.Headers["x-ms-allow-trailing-dot"] = "true";
+            http.Request.Headers["x-ms-source-allow-trailing-dot"] = "true";
+        }
+
         var isNavigation = string.Equals(http.Request.Headers["Sec-Fetch-Mode"], "navigate", StringComparison.Ordinal);
         http.Response.OnStarting(() =>
         {

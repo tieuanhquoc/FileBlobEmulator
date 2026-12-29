@@ -1,14 +1,20 @@
-export type ResourceKind = "containers" | "queues" | "tables";
+export type ResourceKind = "containers" | "shares" | "queues" | "tables";
 
 const lowerCaseName = /^(?=.{3,63}$)[a-z0-9]+(-[a-z0-9]+)*$/;
 const tableName = /^[A-Za-z][A-Za-z0-9]{2,62}$/;
 
-export const nameRules: Record<ResourceKind, { hint: string; allows: (name: string) => boolean }> = {
+export interface NameRule {
+    hint: string;
+    allows: (name: string) => boolean;
+}
+
+export const nameRules: Record<ResourceKind, NameRule> = {
     containers: {
         hint: "3 to 63 lowercase letters, digits and single hyphens.",
         // Containers of the service itself start with a dollar sign.
         allows: (name) => lowerCaseName.test(name) || ["$root", "$web", "$logs"].includes(name),
     },
+    shares: { hint: "3 to 63 lowercase letters, digits and single hyphens.", allows: (name) => lowerCaseName.test(name) },
     queues: { hint: "3 to 63 lowercase letters, digits and single hyphens.", allows: (name) => lowerCaseName.test(name) },
     tables: { hint: "3 to 63 letters and digits, starting with a letter.", allows: (name) => tableName.test(name) },
 };
@@ -21,6 +27,12 @@ export function lastPart(name: string): string {
 
 /** What a folder or blob can be called. Browsers and SDKs shorten addresses with "." and "..", so those could not be opened. */
 export const isPathPart = (name: string): boolean => /^[^/\p{Cc}]+$/u.test(name) && name !== "." && name !== "..";
+
+/** What folders and files can be called. File shares follow the rules of Windows. */
+export const pathRules: Record<"containers" | "shares", NameRule> = {
+    containers: { hint: "Any name without a slash.", allows: isPathPart },
+    shares: { hint: 'Up to 255 characters, without \\ / : * ? " < > |', allows: (name) => isPathPart(name) && name.length <= 255 && !/[\\:*?"<>|]/.test(name) },
+};
 
 export interface Crumb {
     name: string;

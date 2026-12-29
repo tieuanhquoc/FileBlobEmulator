@@ -93,6 +93,34 @@ export class StorageServer {
         return (await this.send("GET", `blob/${account}/${container}/${encodeURIComponent(name)}`)).text();
     }
 
+    async newShare(): Promise<string> {
+        const name = `s-${randomUUID().slice(0, 8)}`;
+        await this.send("PUT", `file/${account}/${name}?restype=share`);
+        return name;
+    }
+
+    /** Creates the folders around it too. */
+    async putFile(share: string, path: string, content: string | Buffer<ArrayBuffer>, type = "text/plain"): Promise<void> {
+        const parts = path.split("/");
+        for (let count = 1; count < parts.length; count++) await this.makeDirectory(share, parts.slice(0, count).join("/"));
+        const headers = { "x-ms-version": "2022-11-02", "x-ms-type": "file", "x-ms-content-length": String(Buffer.byteLength(content)), "x-ms-content-type": type };
+        await this.send("PUT", this.filePath(share, path), headers, content);
+    }
+
+    async makeDirectory(share: string, path: string): Promise<void> {
+        await this.send("PUT", `${this.filePath(share, path)}?restype=directory`).catch((error: Error) => {
+            if (!error.message.includes("ResourceAlreadyExists")) throw error;
+        });
+    }
+
+    async readFile(share: string, path: string): Promise<Buffer> {
+        return Buffer.from(await (await this.send("GET", this.filePath(share, path))).arrayBuffer());
+    }
+
+    private filePath(share: string, path: string): string {
+        return `file/${account}/${share}/${path.split("/").map(encodeURIComponent).join("/")}`;
+    }
+
     async newQueue(): Promise<string> {
         const name = `q-${randomUUID().slice(0, 8)}`;
         await this.send("PUT", `queue/${account}/${name}`);

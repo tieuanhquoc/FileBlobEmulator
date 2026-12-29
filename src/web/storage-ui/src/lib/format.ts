@@ -10,6 +10,12 @@ export function formatSize(bytes: number): string {
     return `${unit ? value.toFixed(1) : value} ${units[unit]}`;
 }
 
+/** With the exact number, when the short form leaves some of it out. */
+export const formatSizeWithBytes = (bytes: number): string => `${formatSize(bytes)}${bytes >= 1024 ? `, ${bytes.toLocaleString("en")} bytes` : ""}`;
+
+/** The size limit of a file share, which is a number of GiB. */
+export const formatQuota = (gibibytes: number): string => formatSize(gibibytes * 1024 ** 3);
+
 const minute = 60_000;
 const hour = 60 * minute;
 const day = 24 * hour;

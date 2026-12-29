@@ -1,10 +1,12 @@
 import { useState } from "react";
-import type { Entry, Place } from "@/api/blobs";
+import type { Entry, Place } from "@/api/entries";
+import type { StoreKind } from "@/lib/file-store";
 import { countOf } from "@/lib/format";
 import { FormDialog } from "@/ui/form-dialog";
 import { FolderBrowser } from "./folder-browser";
 
 interface MoveDialogProps {
+    kind: StoreKind;
     from: Place;
     chosen: Entry[];
     text: string;
@@ -12,7 +14,7 @@ interface MoveDialogProps {
     onClose: () => void;
 }
 
-export function MoveDialog({ from, chosen, text, onMove, onClose }: MoveDialogProps) {
+export function MoveDialog({ kind, from, chosen, text, onMove, onClose }: MoveDialogProps) {
     const [to, setTo] = useState<Place | undefined>(from);
     const isHere = to?.container === from.container && to.path === from.path;
     return (
@@ -26,6 +28,7 @@ export function MoveDialog({ from, chosen, text, onMove, onClose }: MoveDialogPr
         >
             <FolderBrowser
                 label="Move to"
+                kind={kind}
                 place={to}
                 onOpen={setTo}
                 // A folder cannot go into itself.
