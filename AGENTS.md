@@ -44,7 +44,7 @@ The server is `src/services/FileBlobEmulator`. Every request takes the same way:
 | Azure SDKs of four languages and the Azure CLI against a running server | `tests/clients/` |
 | Local run profile (ports, dev account) | `src/services/FileBlobEmulator/Properties/launchSettings.json` |
 | Published image, Docker Hub page, example with S3 and PostgreSQL | `Dockerfile`, `DOCKER_HUB_README.md`, `compose.sample.yml` |
-| Building, trying and publishing the image | `.github/workflows/image.yml`, `.github/scripts/try-image.sh` |
+| Building, trying and publishing the image | `.github/workflows/image.yml`, `.github/scripts/try-image.sh`, `.github/scripts/old-docker-seccomp.json` |
 | SDK version, analyzers, rule severities | `global.json`, `Directory.Build.props`, `.editorconfig` |
 | APIs that are banned because they can lose stored data | `BannedSymbols.txt` |
 
@@ -110,7 +110,7 @@ CI runs CodeQL, a build where every warning is an error, the tests of the web pa
 - Work that can take longer than a few seconds before the writer thread runs, such as an upgrade, belongs in `WriterLease.HoldDuring`. Otherwise a second server takes this one for dead and takes over.
 - macOS resets connections when more than 128 wait on one port, also for Docker ports. Test clients share a transport with a limit, see `ClientDefaults`.
 - The repository allows only actions of GitHub in workflows. Use the commands of the runner instead of others.
-- There are two Dockerfiles. The one in the repo root is published, the one next to the project is the IDE template.
+- There are two Dockerfiles. The one in the repo root is published, the one next to the project is the IDE template. Do not base the published one on Alpine, its C library cannot write files on an old Docker.
 - The server serves the copy of the web page in its output folder. After a change run `pnpm build`, then `dotnet build`, or use `pnpm dev`. `test:e2e` needs both builds too.
 - `components/`, `hooks/`, `styles/` and `utils/` of the web page are copied from Untitled UI. Note changes in `src/web/storage-ui/src/components/README.md`, and never copy from its PRO version.
 - The web page does not use the Azure SDK for tables, because it reads a Double such as 3.0 as Int32 and would save it as one. Use `api/entity.ts`.

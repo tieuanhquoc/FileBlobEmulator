@@ -56,6 +56,9 @@ jobs:
     - name: Try the image
       run: .github/scripts/try-image.sh candidate
 
+    - name: Try the image like on an old Docker
+      run: .github/scripts/try-image.sh candidate --security-opt seccomp=.github/scripts/old-docker-seccomp.json
+
     - name: Push
       if: github.event_name == 'push'
       env:

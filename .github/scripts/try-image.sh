@@ -1,13 +1,20 @@
 #!/bin/bash
-# Starts an image, stores a blob and reads it again after a restart. Usage: try-image.sh <image>
+# Starts an image, stores a blob and reads it again after a restart. Usage: try-image.sh <image> [options of docker run]
+#
+# With "--security-opt seccomp=.github/scripts/old-docker-seccomp.json" the system calls that Linux got after 4.5 are
+# refused, like by Docker on CentOS 7. Its libseccomp does not know them, and Docker answers with "not permitted" instead
+# of "not there", so the C library does not fall back to an older call. That broke every write of a file on Alpine.
+# statx is missing in the list, because newer versions of Docker need it themselves to start a container.
 set -euo pipefail
+image="$1"
+options=("${@:2}")
 name="try-image-$$"
 trap 'docker rm -fv "$name" > /dev/null 2>&1 || true' EXIT
 
 # The public key of the storage emulator.
 key='Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=='
 docker run -d --name "$name" -p 127.0.0.1::10000 -p 127.0.0.1::10003 \
-  -e BLOB_ACCOUNT_NAME=devstoreaccount1 -e BLOB_ACCOUNT_KEY="$key" "$1" > /dev/null
+  -e BLOB_ACCOUNT_NAME=devstoreaccount1 -e BLOB_ACCOUNT_KEY="$key" ${options[@]+"${options[@]}"} "$image" > /dev/null
 
 # The health check of the image itself.
 wait_until_healthy() {
@@ -44,12 +51,12 @@ docker start "$name" > /dev/null
 wait_until_healthy
 [ "$(send GET /try/hello.txt text/plain '' '')" = hello ] || { echo "The blob is not there any more." >&2; exit 1; }
 curl -sS --fail "http://$(docker port "$name" 10003)/" | grep -q '<script' || { echo "The web page is missing." >&2; exit 1; }
-help="$(docker run --rm --entrypoint migrate "$1" --help || true)"
+help="$(docker run --rm ${options[@]+"${options[@]}"} --entrypoint migrate "$image" --help || true)"
 [[ "$help" == *MIGRATION_SOURCE* ]] || { echo "The migration tool does not start." >&2; exit 1; }
 # In the network of the server, "127.0.0.1" is the server. The copy goes to the same store, under another name.
 connection="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=$key;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1"
-docker run --rm --network "container:$name" -w /tmp -e MIGRATION_SOURCE="$connection" -e MIGRATION_TARGET="$connection" \
-  --entrypoint migrate "$1" --include try --container copied
+docker run --rm ${options[@]+"${options[@]}"} --network "container:$name" -w /tmp -e MIGRATION_SOURCE="$connection" -e MIGRATION_TARGET="$connection" \
+  --entrypoint migrate "$image" --include try --container copied
 [ "$(send GET /copied/hello.txt text/plain '' '')" = hello ] || { echo "The migration tool did not copy the blob." >&2; exit 1; }
 # The same through the web page, which starts the tool inside of the server.
 page="http://$(docker port "$name" 10003)"
@@ -64,4 +71,8 @@ for _ in $(seq 60); do
 done
 rm -f "$cookies"
 [ "$(send GET /paged/in/here/hello.txt text/plain '' '')" = hello ] || { echo "The web page did not copy the blob: $state" >&2; exit 1; }
+for command in 'backup /tmp/backup' 'check-backup /tmp/backup' verify; do
+  # shellcheck disable=SC2086 # Command and argument.
+  docker exec "$name" dotnet FileBlobEmulator.dll $command > /dev/null || { echo "'$command' failed." >&2; exit 1; }
+done
 echo "The image works."

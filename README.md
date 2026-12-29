@@ -620,7 +620,7 @@ Logs go to the console and to `logs/blobserver-<date>.log` as JSON. Files are ke
 
 ### Publishing the Image
 
-Every pull request builds the image for amd64 and arm64 and tries it, without publishing it. A tag on `master` publishes it to `ghcr.io/tieuanhquoc/fileblobemulator`:
+Every pull request builds the image for amd64 and arm64 and tries it, without publishing it. It is tried a second time with the system calls refused that Docker on older systems such as CentOS 7 refuses. A tag on `master` publishes it to `ghcr.io/tieuanhquoc/fileblobemulator`:
 
 ```bash
 git tag v1.2.3 origin/master

@@ -1,0 +1,38 @@
+{
+  "defaultAction": "SCMP_ACT_ALLOW",
+  "syscalls": [
+    {
+      "names": [
+        "preadv2",
+        "pwritev2",
+        "pkey_mprotect",
+        "pkey_alloc",
+        "pkey_free",
+        "io_pgetevents",
+        "rseq"
+      ],
+      "action": "SCMP_ACT_ERRNO",
+      "errnoRet": 1
+    },
+    {
+      "names": [
+        "pidfd_send_signal",
+        "io_uring_setup",
+        "io_uring_enter",
+        "io_uring_register",
+        "pidfd_open",
+        "clone3",
+        "close_range",
+        "openat2",
+        "pidfd_getfd",
+        "faccessat2",
+        "epoll_pwait2",
+        "futex_waitv",
+        "fchmodat2",
+        "cachestat"
+      ],
+      "action": "SCMP_ACT_ERRNO",
+      "errnoRet": 38
+    }
+  ]
+}
