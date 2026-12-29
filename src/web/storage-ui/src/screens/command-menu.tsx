@@ -42,7 +42,7 @@ export function CommandMenu({ onClose, onNew }: { onClose: () => void; onNew: (k
                         <SearchField aria-label="Search" autoFocus className="flex shrink-0 items-center gap-3 border-b border-secondary px-4">
                             <SearchLg aria-hidden="true" className="size-5 text-fg-quaternary" />
                             <Input
-                                placeholder="Search containers, queues, tables and actions"
+                                placeholder="Search containers, shares, queues, tables and actions"
                                 className="min-w-0 flex-1 bg-transparent py-4 text-md text-primary outline-hidden placeholder:text-placeholder"
                             />
                         </SearchField>

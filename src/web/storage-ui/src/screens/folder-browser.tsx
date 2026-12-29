@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 import { ChevronRight, Container, Folder } from "@untitledui/icons";
-import { listContainers, listEntries, type Place } from "@/api/blobs";
+import { listContainers } from "@/api/blobs";
+import type { Place } from "@/api/entries";
 import { Badge } from "@/components/base/badges/badges";
 import { Button } from "@/components/base/buttons/button";
-import { containerKey } from "@/lib/blob-keys";
+import { openStore, type StoreKind } from "@/lib/file-store";
 import { mergeFolders } from "@/lib/folders";
 import { crumbsOf, lastPart } from "@/lib/names";
 import { resourceKey } from "@/lib/resources";
@@ -13,6 +14,8 @@ import { ErrorMessage } from "@/ui/message";
 
 interface FolderBrowserProps {
     label: string;
+    /** Only another container can be chosen. Nothing can go from one file share into another. */
+    kind?: StoreKind;
     /** What is open. Nothing while a container is being chosen. */
     place: Place | undefined;
     onOpen: (place: Place | undefined) => void;
@@ -27,8 +30,8 @@ interface FolderBrowserProps {
 
 const none: never[] = [];
 
-/** Goes through the containers and folders of this server to choose one. */
-export function FolderBrowser({ label, place, onOpen, hidden = none, added = none, isNew, children }: FolderBrowserProps) {
+/** Goes through the containers and folders of this server, or the folders of one file share, to choose one. */
+export function FolderBrowser({ label, kind = "containers", place, onOpen, hidden = none, added = none, isNew, children }: FolderBrowserProps) {
     const openFolder = (path: string) => onOpen({ container: place!.container, path });
     // One level below the open folder.
     const addedFolders = added
@@ -37,9 +40,11 @@ export function FolderBrowser({ label, place, onOpen, hidden = none, added = non
     return (
         <div className="overflow-hidden rounded-lg ring-1 ring-secondary">
             <nav aria-label={label} className="flex flex-wrap items-center gap-1 border-b border-secondary px-3 py-2 text-sm">
-                <Step isLast={!place} onOpen={() => onOpen(undefined)}>
-                    Containers
-                </Step>
+                {kind === "containers" && (
+                    <Step isLast={!place} onOpen={() => onOpen(undefined)}>
+                        Containers
+                    </Step>
+                )}
                 {place && (
                     <Step isLast={!place.path} onOpen={() => openFolder("")}>
                         {place.container}
@@ -57,7 +62,7 @@ export function FolderBrowser({ label, place, onOpen, hidden = none, added = non
             ) : isNew ? (
                 <Choices list={nothingToLoad} names={none} added={addedFolders} {...folderTexts} onOpen={openFolder} />
             ) : (
-                <Folders key={`${place.container}/${place.path}`} place={place} hidden={hidden} added={addedFolders} onOpen={openFolder} />
+                <Folders key={`${place.container}/${place.path}`} kind={kind} place={place} hidden={hidden} added={addedFolders} onOpen={openFolder} />
             )}
             {children && <div className="border-t border-secondary p-2">{children}</div>}
         </div>
@@ -88,10 +93,19 @@ function Step({ isLast, onOpen, children }: { isLast: boolean; onOpen: () => voi
 
 const folderTexts = { labelOf: (name: string) => lastPart(name) || "/", icon: Folder, emptyText: "No folders in here." };
 
-function Folders({ place, hidden, added, onOpen }: { place: Place; hidden: string[]; added: string[]; onOpen: (path: string) => void }) {
+interface FoldersProps {
+    kind: StoreKind;
+    place: Place;
+    hidden: string[];
+    added: string[];
+    onOpen: (path: string) => void;
+}
+
+function Folders({ kind, place, hidden, added, onOpen }: FoldersProps) {
     const { account } = useSession();
+    const store = openStore(account, kind, place.container);
     // The same list as on the screen of the container, which has often loaded it already.
-    const list = useList(containerKey(place.container, "list", place.path), (next, signal) => listEntries(account, place.container, place.path, next, signal));
+    const list = useList(store.key("list", place.path), (next, signal) => store.list(place.path, next, signal));
     const names = mergeFolders(list.rows)
         .filter((entry) => entry.kind === "folder" && !hidden.includes(entry.name))
         .map((entry) => entry.name);

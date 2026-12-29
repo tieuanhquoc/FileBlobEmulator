@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Page } from "@playwright/test";
@@ -175,6 +176,7 @@ test("says what is wrong with a source and lets it be corrected", async ({ page,
     const download = page.waitForEvent("download");
     await page.getByRole("link", { name: "Download the list" }).click();
     expect((await download).suggestedFilename()).toBe("not-copied.txt");
+    expect(await readFile(await (await download).path(), "utf8")).toContain("403 AuthenticationFailed");
 
     await button(page, "Change settings").click();
     await expect(field).toHaveValue(/AccountName=/);

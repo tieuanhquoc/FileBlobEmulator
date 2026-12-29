@@ -24,7 +24,7 @@ function UploadRow({ upload }: { upload: Upload }) {
             {(state === "sending" || state === "waiting") && <ProgressBarBase value={percent(upload)} className="h-1.5" />}
             {state === "exists" && (
                 <div className="flex items-center gap-2">
-                    <p className="flex-1 text-xs text-warning-primary">A blob with this name exists already.</p>
+                    <p className="flex-1 text-xs text-warning-primary">This name exists already.</p>
                     <Button size="xs" color="secondary" onPress={() => queue.cancel(id)}>
                         Skip
                     </Button>

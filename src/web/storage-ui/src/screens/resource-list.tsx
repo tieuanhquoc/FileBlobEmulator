@@ -7,7 +7,7 @@ import { countMessages } from "@/api/queues";
 import { Badge } from "@/components/base/badges/badges";
 import { Button } from "@/components/base/buttons/button";
 import { Input } from "@/components/base/input/input";
-import { countOf, formatAge, formatTime } from "@/lib/format";
+import { countOf, formatAge, formatQuota, formatTime } from "@/lib/format";
 import type { ResourceKind } from "@/lib/names";
 import { type Resource, resourceKey, resourceTypes } from "@/lib/resources";
 import { runAll } from "@/lib/run-all";
@@ -57,20 +57,30 @@ function columnsOf(kind: ResourceKind, hasBuckets: boolean): Column<Resource>[] 
         sortValue: (row) => row.name,
         render: (row) => <NameCell icon={<Icon className="size-4 shrink-0 text-fg-quaternary" />}>{row.name}</NameCell>,
     };
+    const lease: Column<Resource> = { id: "lease", label: "Lease", render: (row) => (row.isLeased ? <LeaseBadge /> : <span className="text-quaternary">None</span>) };
     if (kind === "tables") return [name];
     if (kind === "queues") return [name, { id: "messages", label: "Messages, approximate", minWidth: 180, isNumber: true, render: (row) => <MessageCount queue={row.name} /> }];
+    const modified: Column<Resource> = {
+        id: "modified",
+        label: "Last modified",
+        minWidth: 130,
+        sortValue: (row) => row.lastModified?.getTime() ?? 0,
+        render: (row) => row.lastModified && <span title={formatTime(row.lastModified)}>{formatAge(row.lastModified)}</span>,
+    };
+    if (kind === "shares") {
+        return [
+            name,
+            { id: "quota", label: "Size limit", minWidth: 120, isNumber: true, sortValue: (row) => row.quota ?? 0, render: (row) => row.quota && formatQuota(row.quota) },
+            lease,
+            modified,
+        ];
+    }
     return [
         name,
         { id: "access", label: "Public access", minWidth: 150, sortValue: (row) => row.access ?? "", render: (row) => <AccessBadge access={row.access ?? "none"} /> },
         ...(hasBuckets ? [{ id: "bucket", label: "Bucket", minWidth: 150, render: (row: Resource) => <BucketCell container={row.name} /> }] : []),
-        { id: "lease", label: "Lease", render: (row) => (row.isLeased ? <LeaseBadge /> : <span className="text-quaternary">None</span>) },
-        {
-            id: "modified",
-            label: "Last modified",
-            minWidth: 130,
-            sortValue: (row) => row.lastModified?.getTime() ?? 0,
-            render: (row) => row.lastModified && <span title={formatTime(row.lastModified)}>{formatAge(row.lastModified)}</span>,
-        },
+        lease,
+        modified,
     ];
 }
 

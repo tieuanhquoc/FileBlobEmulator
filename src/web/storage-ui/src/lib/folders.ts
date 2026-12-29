@@ -1,4 +1,4 @@
-import type { Entry, StoredName } from "@/api/blobs";
+import type { Entry, StoredName } from "@/api/entries";
 
 /**
  * A folder that somebody created is a blob of its own, "docs", and everything in it makes the service list "docs/" too.
@@ -8,7 +8,7 @@ export function mergeFolders(entries: Entry[]): Entry[] {
     const stored = new Set(entries.filter((entry) => entry.kind === "folder" && entry.isStored).map((entry) => entry.name));
     const seen = new Set<string>();
     return entries.flatMap((entry): Entry[] => {
-        if (entry.kind === "blob") return [entry];
+        if (entry.kind !== "folder") return [entry];
         if (seen.has(entry.name)) return [];
         seen.add(entry.name);
         return [{ ...entry, isStored: stored.has(entry.name) }];
@@ -16,11 +16,11 @@ export function mergeFolders(entries: Entry[]): Entry[] {
 }
 
 /** What has to be deleted, in two steps. The service refuses to delete a folder that still has something in it. */
-export function deletionSteps(chosen: Entry[], below: StoredName[]): { blobs: string[]; folders: string[] } {
-    const blobs = chosen.filter((entry) => entry.kind === "blob").map((entry) => entry.name);
+export function deletionSteps(chosen: Entry[], below: StoredName[]): { files: string[]; folders: string[] } {
+    const files = chosen.filter((entry) => entry.kind !== "folder").map((entry) => entry.name);
     // A blob with content can have the name of the folder, so only what is known to be the folder itself is deleted.
     const folders = chosen.filter((entry) => entry.kind === "folder" && entry.isStored).map((entry) => entry.name.slice(0, -1));
-    for (const { name, isFolder } of below) (isFolder ? folders : blobs).push(name);
+    for (const { name, isFolder } of below) (isFolder ? folders : files).push(name);
     // The name of a folder is always shorter than the names of those in it.
-    return { blobs, folders: folders.sort((one, other) => other.length - one.length) };
+    return { files, folders: folders.sort((one, other) => other.length - one.length) };
 }

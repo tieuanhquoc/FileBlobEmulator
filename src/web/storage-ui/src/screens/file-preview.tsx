@@ -1,11 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { Eye } from "@untitledui/icons";
-import { type BlobEntry, blobUrl, readText } from "@/api/blobs";
+import { readText } from "@/api/entries";
 import { toProblem } from "@/api/problem";
 import { LoadingIndicator } from "@/components/application/loading-indicator/loading-indicator";
-import { containerKey } from "@/lib/blob-keys";
+import type { FileStore } from "@/lib/file-store";
 import { formatSize } from "@/lib/format";
-import { useSession } from "@/lib/session-context";
 import { Message } from "@/ui/message";
 
 const maxImage = 20 * 1024 * 1024;
@@ -18,7 +17,19 @@ const textEndings = /\.(txt|log|md|csv|tsv|json|jsonl|xml|ya?ml|toml|ini|conf|en
 /** Uploads without a content type arrive as this. The name then says more. */
 const unknownType = "application/octet-stream";
 
-function previewKind({ contentType, name }: BlobEntry): "image" | "text" | undefined {
+interface Previewed {
+    name: string;
+    size: number;
+    contentType: string;
+    etag: string;
+}
+
+interface PreviewProps {
+    store: FileStore;
+    file: Previewed;
+}
+
+function previewKind({ contentType, name }: Previewed): "image" | "text" | undefined {
     const type = contentType.split(";")[0]!.trim().toLowerCase();
     if (images.test(type)) return "image";
     if (texts.test(type) || ((type === unknownType || type === "") && textEndings.test(name))) return "text";
@@ -36,41 +47,39 @@ function format(text: string, isJson: boolean): string {
     }
 }
 
-function TextPreview({ container, blob }: { container: string; blob: BlobEntry }) {
-    const { account } = useSession();
+function TextPreview({ store, file }: PreviewProps) {
     const { data, error, isPending } = useQuery({
-        queryKey: containerKey(container, "text", blob.name, blob.etag),
-        queryFn: ({ signal }) => readText(account, container, blob, maxText, signal),
+        queryKey: store.key("text", file.name, file.etag),
+        queryFn: ({ signal }) => readText(store.url(file.name), file.size, maxText, signal),
     });
     if (isPending) return <LoadingIndicator size="sm" />;
     if (error) return <p className="text-sm text-error-primary">{toProblem(error).text}</p>;
-    const isJson = data.isComplete && /json/i.test(blob.contentType + blob.name);
+    const isJson = data.isComplete && /json/i.test(file.contentType + file.name);
     return (
         <>
-            {/html/i.test(blob.contentType) && <p className="text-sm text-tertiary">Shown as text. Pages from storage never run here.</p>}
-            {!data.isComplete && <p className="text-sm text-tertiary">The first {formatSize(maxText)}. Download the blob to see all of it.</p>}
+            {/html/i.test(file.contentType) && <p className="text-sm text-tertiary">Shown as text. Pages from storage never run here.</p>}
+            {!data.isComplete && <p className="text-sm text-tertiary">{`The first ${formatSize(maxText)}. Download the ${store.one} to see all of it.`}</p>}
             {data.text ? (
                 <pre className="overflow-x-auto rounded-lg bg-secondary p-3 font-mono text-xs whitespace-pre-wrap wrap-anywhere text-secondary ring-1 ring-secondary ring-inset">
                     {format(data.text, isJson)}
                 </pre>
             ) : (
-                <p className="text-sm text-tertiary">This blob is empty.</p>
+                <p className="text-sm text-tertiary">{`This ${store.one} is empty.`}</p>
             )}
         </>
     );
 }
 
-export function BlobPreview({ container, blob }: { container: string; blob: BlobEntry }) {
-    const { account } = useSession();
-    const kind = previewKind(blob);
-    if (!kind) return <Message icon={Eye} title="No preview for this type" text="Images, text and JSON open here. Download the blob to see it." />;
-    if (kind === "text") return <TextPreview container={container} blob={blob} />;
-    if (blob.size > maxImage) return <Message icon={Eye} title="Too large to preview" text="Download the blob to open it." />;
+export function FilePreview({ store, file }: PreviewProps) {
+    const kind = previewKind(file);
+    if (!kind) return <Message icon={Eye} title="No preview for this type" text={`Images, text and JSON open here. Download the ${store.one} to see it.`} />;
+    if (kind === "text") return <TextPreview store={store} file={file} />;
+    if (file.size > maxImage) return <Message icon={Eye} title="Too large to preview" text={`Download the ${store.one} to open it.`} />;
     return (
         <img
             // The tag of the version keeps the browser from showing an older picture.
-            src={`${blobUrl(account, container, blob.name)}?v=${encodeURIComponent(blob.etag)}`}
-            alt={`Preview of ${blob.name}`}
+            src={`${store.url(file.name)}?v=${encodeURIComponent(file.etag)}`}
+            alt={`Preview of ${file.name}`}
             className="max-h-120 w-full rounded-lg bg-secondary object-contain ring-1 ring-secondary"
         />
     );

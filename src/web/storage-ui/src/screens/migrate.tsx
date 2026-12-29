@@ -266,7 +266,7 @@ const useNeedsKeys = (steps: Steps): boolean => useState(!hasKeys(steps.draft.so
 function Plan({ run, steps }: { run: MigrationRun; steps: Steps }) {
     const { draft, change, start, end, backToForm, problem } = steps;
     const needsKeys = useNeedsKeys(steps);
-    const stored = { container: useStored("container"), queue: useStored("queue"), table: useStored("table") };
+    const stored = { container: useStored("container"), queue: useStored("queue"), table: useStored("table"), share: useStored("share") };
     const rows = review(run.items, draft.choices, stored);
     const targets = toTargets(rows, draft.buckets);
     const isWrong = rows.some((row) => row.isWrong);
@@ -305,7 +305,7 @@ function Plan({ run, steps }: { run: MigrationRun; steps: Steps }) {
 /** The names that exist here, for one kind. Undefined until all of them are known. */
 function useStored(kind: ItemKind): ReadonlySet<string> | undefined {
     const { account } = useSession();
-    const resource = resourceKindOf[kind]!;
+    const resource = resourceKindOf[kind];
     const { data } = useQuery({
         queryKey: resourceKey(resource, "all", "stored"),
         queryFn: async ({ signal }) => {

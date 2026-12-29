@@ -1,14 +1,28 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { type EdmType, isValid, parseKeepingNumbers, toEntity, toJson } from "@/api/entity";
 import { request, RequestError, toProblem } from "@/api/problem";
 import { parseCredentials } from "@/api/session";
 import { decodeMessage } from "@/lib/decode-message";
-import type { Entry } from "@/api/blobs";
+import type { Entry } from "@/api/entries";
 import { deletionSteps, mergeFolders } from "@/lib/folders";
 import { formatAge, formatSize } from "@/lib/format";
-import { canBeText, crumbsOf, isPathPart, isMetadata, lastPart, nameRules, parsePairs } from "@/lib/names";
+import { canBeText, crumbsOf, isPathPart, isMetadata, lastPart, nameRules, parsePairs, pathRules } from "@/lib/names";
 import { runAll } from "@/lib/run-all";
+import { serverUrl, withBase } from "@/lib/base-path";
 import { endpointAt, isAddress, linkAt } from "@/lib/service-address";
+
+describe("below the prefix of a gateway", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    test.each(["", "/_ui"])("links find the pages and the server with the prefix '%s'", (prefix) => {
+        vi.stubGlobal("location", { origin: "https://storage.example.com", pathname: `${prefix}/shares` });
+        expect(withBase("/queues")).toBe(`${prefix}/queues`);
+        const url = serverUrl("/api/file");
+        expect(url).toBe(`https://storage.example.com${prefix}/api/file`);
+        // Every link of the page goes through this.
+        expect(withBase(url)).toBe(url);
+    });
+});
 
 describe("entities", () => {
     const json = String.raw`{"odata.etag":"W/\"1\"","PartitionKey":"p","RowKey":"1","Timestamp":"2026-12-25T00:00:00Z","Whole":3,"Low":-5,"Point":3.0,"Small":1.5e-7,"Text":"3.0 and \"4\" \\","Yes":true,"Gone":null,"Big@odata.type":"Edm.Int64","Big":"9007199254740993","Odd@odata.type":"Edm.Double","Odd":"NaN"}`;
@@ -65,6 +79,8 @@ describe("names", () => {
         for (const name of ["abc", "a-b-1", "$web"]) expect(nameRules.containers.allows(name), name).toBe(true);
         for (const name of ["ab", "A-b", "a--b", "-ab", "ab-", "a".repeat(64)]) expect(nameRules.containers.allows(name), name).toBe(false);
         expect(nameRules.queues.allows("$web")).toBe(false);
+        expect(nameRules.shares.allows("my-files")).toBe(true);
+        for (const name of ["$root", "ab", "My-files", "a--b"]) expect(nameRules.shares.allows(name), name).toBe(false);
         expect(nameRules.tables.allows("Orders2026")).toBe(true);
         for (const name of ["2026Orders", "a-b", "ab"]) expect(nameRules.tables.allows(name), name).toBe(false);
     });
@@ -93,7 +109,7 @@ describe("folders", () => {
             { name: "docs/a/b/c.txt", isFolder: false },
         ];
         expect(deletionSteps([folder("docs/", true), folder("implied/", false), blob("x.txt")], below)).toEqual({
-            blobs: ["x.txt", "docs/a/b/c.txt"],
+            files: ["x.txt", "docs/a/b/c.txt"],
             folders: ["docs/a/b", "docs/a", "docs"],
         });
     });
@@ -101,6 +117,12 @@ describe("folders", () => {
     test("cannot have names that change their address", () => {
         expect(["a", "Hóa đơn #1?%", "a.b", "...", "\\"].filter((name) => !isPathPart(name))).toEqual([]);
         expect(["", ".", "..", "a/b", "/", "a\nb"].filter(isPathPart)).toEqual([]);
+    });
+
+    test("follow the rules of a file share there", () => {
+        const { allows } = pathRules.shares;
+        expect(["a", "Hóa đơn #1%", "a.b", "...", "a".repeat(255)].filter((name) => !allows(name))).toEqual([]);
+        expect(["", ".", "..", "a/b", "a\\b", "a:b", "a*", "a?", '"a"', "<a>", "a|b", "a".repeat(256)].filter(allows)).toEqual([]);
     });
 });
 

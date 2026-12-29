@@ -1,14 +1,17 @@
 import type { FC } from "react";
-import { Container, MessageSquare02, Table as TableIcon } from "@untitledui/icons";
+import { Container, HardDrive, MessageSquare02, Table as TableIcon } from "@untitledui/icons";
 import type { QueryKey } from "@tanstack/react-query";
 import { createContainer, deleteContainer, listContainers, type Access, type Page } from "@/api/blobs";
 import { createQueue, deleteQueue, listQueues } from "@/api/queues";
+import { createShare, deleteShare, listShares } from "@/api/shares";
 import { createTable, deleteTable, listTables } from "@/api/tables";
 import type { ResourceKind } from "./names";
 
 export interface Resource {
     name: string;
     access?: Access;
+    /** Size limit of a file share in GiB. */
+    quota?: number;
     isLeased?: boolean;
     lastModified?: Date;
 }
@@ -24,7 +27,7 @@ interface ResourceType {
     delete: (account: string, name: string) => Promise<void>;
 }
 
-/** What the three services have in common: things with a name that can be listed, created and deleted. */
+/** What the services have in common: things with a name that can be listed, created and deleted. */
 export const resourceTypes: Record<ResourceKind, ResourceType> = {
     containers: {
         one: "container",
@@ -44,6 +47,16 @@ export const resourceTypes: Record<ResourceKind, ResourceType> = {
         },
         create: createContainer,
         delete: deleteContainer,
+    },
+    shares: {
+        one: "file share",
+        many: "file shares",
+        title: "File shares",
+        icon: HardDrive,
+        emptyText: "File shares hold files in folders. An app needs the share before it can save a file.",
+        list: listShares,
+        create: createShare,
+        delete: deleteShare,
     },
     queues: {
         one: "queue",

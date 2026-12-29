@@ -15,10 +15,15 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
     return <ButtonUtility size="xs" color="tertiary" tooltip={copied ? "Copied" : label} icon={copied ? Check : Copy01} onPress={() => void press()} />;
 }
 
-/** A long value on one line that can be selected and copied. */
-export function CopyField({ text, label }: { text: string; label: string }) {
+/** A long value on one line that can be selected and copied. The title tells it apart from others next to it, the label is for screen readers. */
+export function CopyField({ text, label, title }: { text: string; label: string; title?: string }) {
     return (
         <div className="flex items-center gap-1 rounded-lg bg-primary py-1 pr-1 pl-3 shadow-xs ring-1 ring-primary ring-inset">
+            {title && (
+                <span aria-hidden="true" className="w-20 shrink-0 text-xs font-medium text-tertiary">
+                    {title}
+                </span>
+            )}
             <input
                 readOnly
                 aria-label={label}

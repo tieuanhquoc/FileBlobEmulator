@@ -5,11 +5,12 @@ import { useSession } from "@/lib/session-context";
 import { CopyField } from "@/ui/copy-field";
 import { Body, Card, TopBar } from "@/ui/top-bar";
 
-const services: { id: Service; label: string }[] = [
-    { id: "blob", label: "Blob" },
-    { id: "queue", label: "Queue" },
-    { id: "table", label: "Table" },
-    { id: "file", label: "File" },
+/** `label` is a part of connection strings, `title` is what people read. */
+const services: { id: Service; label: string; title: string }[] = [
+    { id: "blob", label: "Blob", title: "Blobs" },
+    { id: "queue", label: "Queue", title: "Queues" },
+    { id: "table", label: "Table", title: "Tables" },
+    { id: "file", label: "File", title: "File shares" },
 ];
 
 export function Connection() {
@@ -57,9 +58,14 @@ export function Connection() {
                                 <h2 className="text-md font-semibold">Endpoints</h2>
                                 <p className="mt-1 text-sm text-tertiary">Use these in an Azure SDK, the Azure CLI or Storage Explorer.</p>
                             </header>
-                            {services.map(({ id, label }) => (
-                                <CopyField key={id} text={endpoint(id)} label={`${label} endpoint`} />
+                            {services.map(({ id, label, title }) => (
+                                <CopyField key={id} text={endpoint(id)} label={`${label} endpoint`} title={title} />
                             ))}
+                            {session.goesByPath && (
+                                <p className="text-sm text-tertiary">
+                                    Blobs and file shares have the same address here. An app that uses file shares also needs {session.account}-file as the name of the account.
+                                </p>
+                            )}
                         </section>
                         <section className="flex flex-col gap-3">
                             <header>
@@ -86,9 +92,10 @@ export function Connection() {
                                 </header>
                                 {services
                                     .filter(({ id }) => id !== "blob")
-                                    .map(({ id, label }) => (
+                                    .map(({ id, label, title }) => (
                                         <CopyField
                                             key={id}
+                                            title={title}
                                             text={connectionString(`${session.account}-${id}`, [`${label}Endpoint=${endpoint("blob")}`])}
                                             label={`${label} connection string`}
                                         />

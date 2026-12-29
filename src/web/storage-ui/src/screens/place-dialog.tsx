@@ -1,5 +1,5 @@
 import { type KeyboardEvent, useState } from "react";
-import type { Place } from "@/api/blobs";
+import type { Place } from "@/api/entries";
 import { checkBucket } from "@/api/buckets";
 import { Button } from "@/components/base/buttons/button";
 import { Input } from "@/components/base/input/input";

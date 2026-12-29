@@ -8,7 +8,8 @@ import {
     type PublicAccessType,
     type Tags,
 } from "@azure/storage-blob";
-import { withBase } from "@/lib/base-path";
+import { serverUrl } from "@/lib/base-path";
+import { type BlobEntry, type Entry, FileExistsError, type FolderEntry, type Place, type StoredName, type UploadOptions } from "./entries";
 import { request, RequestError } from "./problem";
 
 // The page is next to the server, so waiting long before a second try only hides that something is wrong.
@@ -25,7 +26,7 @@ export interface Page<T> {
 
 export type Access = "none" | PublicAccessType;
 
-const serviceUrl = (account: string) => `${location.origin}${withBase("/api/blob")}/${account}`;
+const serviceUrl = (account: string) => `${serverUrl("/api/blob")}/${account}`;
 const container = (account: string, name: string) => new ContainerClient(`${serviceUrl(account)}/${name}`, credential, pipeline);
 
 /**
@@ -84,27 +85,6 @@ export async function setAccess(account: string, name: string, access: Access): 
 
 /* Blobs */
 
-export interface FolderEntry {
-    kind: "folder";
-    /** Complete name with the slash at the end. */
-    name: string;
-    /** Somebody created it, so it stays when it is empty. Other folders are only a part of the names of blobs. */
-    isStored: boolean;
-}
-
-export interface BlobEntry {
-    kind: "blob";
-    name: string;
-    type: string;
-    size: number;
-    contentType: string;
-    lastModified: Date;
-    etag: string;
-    isLeased: boolean;
-}
-
-export type Entry = FolderEntry | BlobEntry;
-
 const toEntry = ({ name, properties }: BlobItem): BlobEntry => ({
     kind: "blob",
     name,
@@ -157,24 +137,11 @@ export async function readBlob(account: string, containerName: string, name: str
     throw new RequestError("The blob does not exist.", 404, "BlobNotFound");
 }
 
-export class BlobExistsError extends Error {
-    constructor(name: string) {
-        super(`A blob with the name ${name} exists already.`);
-        this.name = "BlobExistsError";
-    }
-}
-
-export interface UploadOptions {
-    replace: boolean;
-    abortSignal: AbortSignal;
-    onProgress: (bytes: number) => void;
-}
-
 export async function uploadBlob(account: string, containerName: string, name: string, file: File, options: UploadOptions): Promise<void> {
     const { replace, abortSignal, onProgress } = options;
     const client = blobClient(account, containerName, name);
     // Asked first, because the condition below is only checked after everything was sent.
-    if (!replace && (await client.exists({ abortSignal }))) throw new BlobExistsError(name);
+    if (!replace && (await client.exists({ abortSignal }))) throw new FileExistsError(name);
     try {
         await client.uploadData(file, {
             abortSignal,
@@ -187,7 +154,7 @@ export async function uploadBlob(account: string, containerName: string, name: s
             onProgress: ({ loadedBytes }) => onProgress(loadedBytes),
         });
     } catch (error) {
-        if ((error as { code?: string }).code === "BlobAlreadyExists") throw new BlobExistsError(name);
+        if ((error as { code?: string }).code === "BlobAlreadyExists") throw new FileExistsError(name);
         throw error;
     }
 }
@@ -203,12 +170,6 @@ export async function createFolder(account: string, containerName: string, path:
     if (!response.ok) throw new RequestError("The folder was not created.", response.status, response.headers.get("x-ms-error-code") ?? undefined);
 }
 
-/** A folder in a container. The path ends with a slash, or is empty for the container itself. */
-export interface Place {
-    container: string;
-    path: string;
-}
-
 /** Renames a blob, or a folder with everything in it, also into another container. Nothing is replaced. */
 export async function moveEntry(account: string, containerName: string, entry: Entry, to: Place, newName: string): Promise<void> {
     const name = entry.kind === "folder" ? entry.name.slice(0, -1) : entry.name;
@@ -222,11 +183,6 @@ export async function moveEntry(account: string, containerName: string, entry: E
     const headers = { "x-ms-version": "2021-12-02", "If-None-Match": "*", "x-ms-rename-source": `/${containerName}/${encodeURIComponent(name)}` };
     const response = await request(blobUrl(account, to.container, target), { method: "PUT", headers });
     if (!response.ok) throw new RequestError("It was not moved.", response.status, response.headers.get("x-ms-error-code") ?? undefined);
-}
-
-export interface StoredName {
-    name: string;
-    isFolder: boolean;
 }
 
 /** Everything in a folder and below it. */
@@ -259,21 +215,4 @@ export async function setTags(account: string, containerName: string, blob: Blob
     const names = new Set([...Object.keys(current), ...Object.keys(blob.tags)]);
     if ([...names].some((name) => current[name] !== blob.tags[name])) throw new RequestError("The tags were changed.", 412, "ConditionNotMet");
     await client.setTags(tags);
-}
-
-export interface TextStart {
-    text: string;
-    isComplete: boolean;
-}
-
-/** The first part of a text, so that a large log does not have to be loaded to look at it. */
-export async function readText(account: string, containerName: string, blob: BlobEntry, limit: number, signal?: AbortSignal): Promise<TextStart> {
-    if (blob.size === 0) return { text: "", isComplete: true };
-    const response = await request(blobUrl(account, containerName, blob.name), {
-        signal,
-        cache: "no-store",
-        headers: { "x-ms-version": "2021-12-02", "x-ms-range": `bytes=0-${limit - 1}` },
-    });
-    if (!response.ok) throw new RequestError("The blob could not be read.", response.status, response.headers.get("x-ms-error-code") ?? undefined);
-    return { text: await response.text(), isComplete: blob.size <= limit };
 }

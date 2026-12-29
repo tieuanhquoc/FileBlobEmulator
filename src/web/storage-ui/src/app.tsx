@@ -3,11 +3,9 @@ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-quer
 import { I18nProvider, RouterProvider } from "react-aria-components";
 import { Toaster } from "sonner";
 import { Redirect, Route, Switch, useLocation } from "wouter";
-import { uploadBlob } from "@/api/blobs";
 import { readSession, type Session } from "@/api/session";
 import { LoadingIndicator } from "@/components/application/loading-indicator/loading-indicator";
 import { withBase } from "@/lib/base-path";
-import { containerKey } from "@/lib/blob-keys";
 import { countOf } from "@/lib/format";
 import type { MigrationDraft } from "@/lib/migration";
 import { checkSession, sessionKey } from "@/lib/query-client";
@@ -15,7 +13,7 @@ import { resourceKinds } from "@/lib/resources";
 import { SessionContext } from "@/lib/session-context";
 import { showDone } from "@/lib/toast";
 import { UploadContext } from "@/lib/upload-context";
-import { UploadQueue } from "@/lib/upload-queue";
+import { type Upload, UploadQueue } from "@/lib/upload-queue";
 import { MigrationDraftContext } from "@/lib/use-migration";
 import { ErrorMessage } from "@/ui/message";
 import { Connection } from "./screens/connection";
@@ -23,32 +21,33 @@ import { ContainerScreen } from "./screens/container-screen";
 import { Migrate } from "./screens/migrate";
 import { QueueScreen } from "./screens/queue-screen";
 import { ResourceList } from "./screens/resource-list";
+import { ShareScreen } from "./screens/share-screen";
 import { Shell } from "./screens/shell";
 import { SignIn } from "./screens/sign-in";
 import { TableScreen } from "./screens/table-screen";
 import { UploadTray } from "./screens/upload-tray";
 
-function createUploadQueue(client: QueryClient, account: string): UploadQueue {
-    const reload = (container: string) => void client.invalidateQueries({ queryKey: containerKey(container) });
+function createUploadQueue(client: QueryClient): UploadQueue {
+    const reload = (store: Upload["store"]) => void client.invalidateQueries({ queryKey: store.key() });
     let lastReload = 0;
     return new UploadQueue(
-        async ({ container, name, file }, options) => {
+        async ({ store, name, file }, options) => {
             try {
-                await uploadBlob(account, container, name, file, options);
+                await store.upload(name, file, options);
             } catch (error) {
                 checkSession(client, error);
                 throw error;
             }
         },
-        ({ container }) => {
+        ({ store }) => {
             // Thousands of small files would otherwise load the list again thousands of times.
             if (Date.now() - lastReload < 2000) return;
             lastReload = Date.now();
-            reload(container);
+            reload(store);
         },
         (uploads) => {
             showDone(uploads.length === 1 ? `Uploaded ${uploads[0]!.name}` : `Uploaded ${countOf(uploads.length, "file")}`);
-            new Set(uploads.map(({ container }) => container)).forEach(reload);
+            new Set(uploads.map(({ store }) => store)).forEach(reload);
         },
     );
 }
@@ -56,7 +55,8 @@ function createUploadQueue(client: QueryClient, account: string): UploadQueue {
 function SignedIn({ session }: { session: Session }) {
     const client = useQueryClient();
     const { account } = session;
-    const uploads = useMemo(() => createUploadQueue(client, account), [client, account]);
+    // The files that wait belong to the account that chose them.
+    const uploads = useMemo(() => createUploadQueue(client), [client, account]);
     useEffect(() => () => uploads.cancelAll(), [uploads]);
     const migrationDraft = useState<MigrationDraft>();
 
@@ -72,6 +72,7 @@ function SignedIn({ session }: { session: Session }) {
                                 </Route>
                             ))}
                             <Route path="/containers/:name">{({ name }) => <ContainerScreen key={name} name={name} />}</Route>
+                            <Route path="/shares/:name">{({ name }) => <ShareScreen key={name} name={name} />}</Route>
                             <Route path="/queues/:name">{({ name }) => <QueueScreen key={name} name={name} />}</Route>
                             <Route path="/tables/:name">{({ name }) => <TableScreen key={name} name={name} />}</Route>
                             {session.migration && (

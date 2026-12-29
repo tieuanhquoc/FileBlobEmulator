@@ -1,4 +1,4 @@
-import type { Place } from "@/api/blobs";
+import type { Place } from "@/api/entries";
 import type { ItemKind, MigrationInput, MigrationItem, MigrationOptions, MigrationRun, MigrationTarget, SourceKind } from "@/api/migration";
 import { countOf, formatSize } from "./format";
 import { crumbsOf, nameRules, type ResourceKind } from "./names";
@@ -74,11 +74,7 @@ export const itemKey = ({ kind, name }: { kind: ItemKind; name: string }): strin
 
 export const kindLabels: Record<ItemKind, string> = { container: "Container", queue: "Queue", table: "Table", share: "File share" };
 
-/** The page can show and create all of them but file shares. */
-export const resourceKindOf: Record<ItemKind, ResourceKind | undefined> = { container: "containers", queue: "queues", table: "tables", share: undefined };
-
-// File shares have the same rule as queues.
-const ruleOf = (kind: ItemKind) => nameRules[resourceKindOf[kind] ?? "queues"];
+export const resourceKindOf: Record<ItemKind, ResourceKind> = { container: "containers", queue: "queues", table: "tables", share: "shares" };
 
 // Tables are the only ones that ignore upper and lower case.
 export const sameName = (kind: ItemKind, name: string): string => (kind === "table" ? name.toLowerCase() : name);
@@ -102,7 +98,7 @@ export function review(items: MigrationItem[], choices: Record<string, Choice>, 
 
     return rows.map((row) => {
         const { item, choice } = row;
-        const { hint, allows } = ruleOf(item.kind);
+        const { hint, allows } = nameRules[resourceKindOf[item.kind]];
         const say = (note: string, isWrong = false): Reviewed => ({ ...row, note, isWrong });
         if (!choice.isChosen) return say("Not copied");
         if (!allows(choice.to)) return say(`This name cannot be used. ${hint}`, true);

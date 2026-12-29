@@ -5,6 +5,8 @@ using Azure.Core.Pipeline;
 using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
+using Azure.Storage.Files.Shares;
+using Azure.Storage.Files.Shares.Models;
 using Azure.Storage.Queues;
 using FileBlobEmulator.Tests.Support;
 
@@ -82,13 +84,17 @@ public sealed class UiPortTests(UiPortTests.Server fixture) : IClassFixture<UiPo
     [InlineData("GET", "queue", "Sec-Fetch-Site", "none")]
     [InlineData("GET", "queue", "X-Other", "neither header is there")]
     [InlineData("OPTIONS", "blob", "Origin", "https://example.com")]
+    [InlineData("PUT", "file", "Sec-Fetch-Site", "same-site")]
+    [InlineData("PUT", "file", "X-Other", "neither header is there")]
+    [InlineData("GET", "file", "Origin", "https://example.com")]
     public async Task Requests_of_other_pages_are_refused(string method, string service, string header, string value)
     {
         using var browser = await Browser.SignedInAsync(_server);
-        using var response = await browser.SendAsync(new HttpMethod(method), $"/api/{service}/{Account}/victim?restype=container", null, (header, value));
+        using var response = await browser.SendAsync(new HttpMethod(method), $"/api/{service}/{Account}/victim?restype={(service == "file" ? "share" : "container")}", null, (header, value));
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         Assert.False(response.Headers.Contains("Access-Control-Allow-Origin"));
         Assert.False(await _server.Blobs().GetBlobContainerClient("victim").ExistsAsync());
+        Assert.False(await _server.Shares().GetShareClient("victim").ExistsAsync());
     }
 
     [Fact]
@@ -128,6 +134,38 @@ public sealed class UiPortTests(UiPortTests.Server fixture) : IClassFixture<UiPo
         Assert.Equal("content of " + name, (await direct.GetBlobClient(name).DownloadContentAsync()).Value.Content.ToString());
         Assert.Equal("content of " + name, await browser.Http.GetStringAsync(new Uri(path, UriKind.Relative)));
         Assert.Equal(PublicAccessType.Blob, (await direct.GetAccessPolicyAsync()).Value.BlobPublicAccess);
+    }
+
+    /// <summary>Links and pictures of the page cannot say that the dots at the end of a name count, so the port does.</summary>
+    [Theory]
+    [InlineData("plain.txt")]
+    [InlineData("100% #1 x=y&z+w.txt")]
+    [InlineData("hóa đơn tháng 12.txt")]
+    [InlineData("a%2Fb.txt")]
+    [InlineData("with dots...")]
+    public async Task Files_are_the_same_on_both_ports(string name)
+    {
+        using var browser = await Browser.SignedInAsync(_server);
+        var share = _server.Shares().GetShareClient("both-" + Guid.NewGuid().ToString("N"));
+        Assert.Equal(HttpStatusCode.Created, await browser.StatusAsync(HttpMethod.Put, $"/api/file/{Account}/{share.Name}?restype=share"));
+        Assert.Equal(HttpStatusCode.Created, await browser.StatusAsync(HttpMethod.Put, $"/api/file/{Account}/{share.Name}/docs?restype=directory"));
+        string PathOf(string file) => $"/api/file/{Account}/{share.Name}/docs/{Uri.EscapeDataString(file)}";
+        var content = "content of " + name;
+        using (var upload = await browser.SendAsync(HttpMethod.Put, PathOf(name), new StringContent(content), ("x-ms-version", "2022-11-02"),
+                   ("x-ms-type", "file"), ("x-ms-content-length", System.Text.Encoding.UTF8.GetByteCount(content).ToString(System.Globalization.CultureInfo.InvariantCulture))))
+            Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
+
+        var folder = share.GetDirectoryClient("docs");
+        Assert.Equal(name, Assert.Single(await folder.GetFilesAndDirectoriesAsync().ToListAsync()).Name);
+        Assert.Equal(content, await ReadAsync(folder.GetFileClient(name)));
+        Assert.Equal(content, await browser.Http.GetStringAsync(new Uri(PathOf(name), UriKind.Relative)));
+
+        // The port gives every request the name localhost, so that is where the page says the source is.
+        var source = $"http://localhost:{_server.UiPort}/{Account}/{share.Name}/docs/{Uri.EscapeDataString(name)}";
+        Assert.Equal(HttpStatusCode.OK, await browser.StatusAsync(HttpMethod.Put, PathOf("new " + name) + "?comp=rename",
+            ("x-ms-version", "2022-11-02"), ("x-ms-file-rename-source", source)));
+        Assert.Equal("new " + name, Assert.Single(await folder.GetFilesAndDirectoriesAsync().ToListAsync()).Name);
+        Assert.Equal(content, await ReadAsync(folder.GetFileClient("new " + name)));
     }
 
     [Fact]
@@ -176,6 +214,24 @@ public sealed class UiPortTests(UiPortTests.Server fixture) : IClassFixture<UiPo
         // The page itself has to see what is really stored.
         using var read = await browser.SendAsync(HttpMethod.Head, $"/api/blob/{Account}/{container.Name}/a.html");
         Assert.Equal(headers.ContentDisposition, Assert.Single(read.Content.Headers.GetValues("Content-Disposition")));
+    }
+
+    [Fact]
+    public async Task A_page_in_a_file_share_cannot_act_for_the_visitor_either()
+    {
+        using var browser = await Browser.SignedInAsync(_server);
+        var share = (await _server.Shares().CreateShareAsync("pages-" + Guid.NewGuid().ToString("N"))).Value;
+        var content = "<script>1</script>"u8.ToArray();
+        var file = share.GetRootDirectoryClient().GetFileClient("a.html");
+        await file.CreateAsync(content.Length, new ShareFileCreateOptions { HttpHeaders = new ShareFileHttpHeaders { ContentType = "text/html" } });
+        await file.UploadAsync(new MemoryStream(content));
+
+        using var opened = await browser.SendAsync(HttpMethod.Get, $"/api/file/{Account}/{share.Name}/a.html", null,
+            ("Sec-Fetch-Site", "none"), ("Sec-Fetch-Mode", "navigate"));
+        Assert.Equal(HttpStatusCode.OK, opened.StatusCode);
+        Assert.StartsWith("sandbox;", Assert.Single(opened.Headers.GetValues("Content-Security-Policy")), StringComparison.Ordinal);
+        Assert.Equal("nosniff", Assert.Single(opened.Headers.GetValues("X-Content-Type-Options")));
+        Assert.StartsWith("attachment", Assert.Single(opened.Content.Headers.GetValues("Content-Disposition")), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -244,6 +300,13 @@ public sealed class UiPortTests(UiPortTests.Server fixture) : IClassFixture<UiPo
         Assert.Contains("UI_PORT", server.Output, StringComparison.Ordinal);
     }
 
+    private static async Task<string> ReadAsync(ShareFileClient file)
+    {
+        ShareFileDownloadInfo download = await file.DownloadAsync();
+        using var reader = new StreamReader(download.Content);
+        return await reader.ReadToEndAsync();
+    }
+
     public sealed class Server : IAsyncLifetime
     {
         public EmulatorProcess Process { get; private set; } = null!;
@@ -257,4 +320,7 @@ public sealed class UiPortTests(UiPortTests.Server fixture) : IClassFixture<UiPo
 file static class ServerClients
 {
     public static BlobServiceClient Blobs(this EmulatorProcess server) => new(server.ConnectionString, StorageFixture.BlobOptions());
+
+    public static ShareServiceClient Shares(this EmulatorProcess server) => new(server.ConnectionString,
+        ClientDefaults.Apply(new ShareClientOptions { AllowTrailingDot = true, AllowSourceTrailingDot = true }));
 }
