@@ -71,9 +71,18 @@ internal sealed class S3Migrator(IAmazonS3 source, string? bucket, BlobServiceCl
         }
 
         report.Count("buckets");
-        await Parallel.ForEachAsync(ObjectsAsync(name), report.AtOnce(BlobMigrator.ParallelBlobs), async (item, token) =>
+        var folders = new FolderMarkers();
+        await Parallel.ForEachAsync(ObjectsAsync(name).Where(item => !folders.Take(item.Key, item.Size)), report.AtOnce(BlobMigrator.ParallelBlobs), async (item, token) =>
             await report.GuardAsync($"{name}/{item.Key}", () => CopyObjectAsync(item, to, copies, token)));
+        await folders.CopyAsync(name, copies, report, key => HasObjectAsync(name, key));
         copies?.ReportMissing();
+    }
+
+    private async Task<bool> HasObjectAsync(string name, string key)
+    {
+        // The first name with this beginning is the key itself, if there is one.
+        var page = await source.ListObjectsV2Async(new ListObjectsV2Request { BucketName = name, Prefix = key, MaxKeys = 1 });
+        return page.S3Objects is [var first, ..] && first.Key.Equals(key, StringComparison.Ordinal);
     }
 
     private async IAsyncEnumerable<S3Object> ObjectsAsync(string name)
@@ -100,8 +109,7 @@ internal sealed class S3Migrator(IAmazonS3 source, string? bucket, BlobServiceCl
             throw new InvalidDataException($"it is in the storage class {item.StorageClass}, where nothing can be read. Restore it first");
         if (copies is null)
         {
-            if (!TargetContainer.KeepsName(container, item.Key))
-                throw new InvalidDataException("the name has parts such as '..' that cannot be sent in a URL");
+            TargetContainer.CheckName(container, item.Key);
             // Fails for metadata and tags that cannot be copied.
             await DescribeAsync(item, cancellationToken);
             report.Count("blobs");

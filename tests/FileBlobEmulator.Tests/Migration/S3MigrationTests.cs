@@ -33,7 +33,7 @@ public sealed class S3MigrationTests
             Assert.Contains("two names of its metadata both become 'a_b'", output, StringComparison.Ordinal);
             Assert.True(output.Contains("not copied: 1", StringComparison.Ordinal), output);
             var copy = new BlobContainerClient(server.ConnectionString, _bucket);
-            Assert.Equal(["Thư mục/ảnh #1 100%.png", "empty", "parts", "with/slash"], (await copy.GetBlobsAsync().ToListAsync()).Select(blob => blob.Name));
+            Assert.Equal(["Thư mục/ảnh #1 100%.png", "empty", "hollow", "parts", "with/slash"], (await copy.GetBlobsAsync().ToListAsync()).Select(blob => blob.Name));
             var picture = copy.GetBlobClient("Thư mục/ảnh #1 100%.png");
             var details = (await picture.DownloadContentAsync()).Value;
             Assert.Equal(("picture", "image/png", "no-store", "v"),
@@ -43,7 +43,7 @@ public sealed class S3MigrationTests
 
             await s3.PutObjectAsync(new PutObjectRequest { UseChunkEncoding = false, BucketName = _bucket, Key = "empty", ContentBody = "not any more" });
             await s3.DeleteObjectAsync(_bucket, "clash");
-            Assert.Contains("blobs unchanged since the last run: 3", await migrator.SucceedsAsync(), StringComparison.Ordinal);
+            Assert.Contains("blobs unchanged since the last run: 4", await migrator.SucceedsAsync(), StringComparison.Ordinal);
             Assert.Equal("not any more", (await copy.GetBlobClient("empty").DownloadContentAsync()).Value.Content.ToString());
 
             // A file that only has the same name is copied like any other.
@@ -60,7 +60,8 @@ public sealed class S3MigrationTests
         }
         finally
         {
-            foreach (var item in (await s3.ListObjectsV2Async(new ListObjectsV2Request { BucketName = _bucket })).S3Objects ?? [])
+            // Backwards, because SeaweedFS does not delete a folder that still has something in it.
+            foreach (var item in Enumerable.Reverse((await s3.ListObjectsV2Async(new ListObjectsV2Request { BucketName = _bucket })).S3Objects ?? []))
                 await s3.DeleteObjectAsync(_bucket, item.Key);
             await s3.DeleteBucketAsync(_bucket);
         }
@@ -80,7 +81,7 @@ public sealed class S3MigrationTests
         {
             BucketName = _bucket, Key = picture.Key, Tagging = new Tagging { TagSet = [new Tag { Key = "project", Value = "x y" }] }
         });
-        foreach (var key in new[] { "empty", "with/slash" })
+        foreach (var key in new[] { "empty", "with/slash", "with/", "hollow/" })
             await s3.PutObjectAsync(new PutObjectRequest { UseChunkEncoding = false, BucketName = _bucket, Key = key, ContentBody = "" });
         var clash = new PutObjectRequest { UseChunkEncoding = false, BucketName = _bucket, Key = "clash", ContentBody = "x" };
         clash.Metadata["a-b"] = "1";

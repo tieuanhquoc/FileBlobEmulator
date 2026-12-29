@@ -112,6 +112,13 @@ internal sealed class Journal : IDisposable
             Write(new Entry(key, source, target));
     }
 
+    /// <summary>Says that the source still has an item which needs no copy of its own now.</summary>
+    public void See(string key)
+    {
+        lock (_lock)
+            _seen.Add(key);
+    }
+
     /// <summary>Items under a prefix that were copied before and are not in the source any more.</summary>
     public List<string> Missing(string prefix)
     {

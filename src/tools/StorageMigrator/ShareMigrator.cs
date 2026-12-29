@@ -246,7 +246,7 @@ internal sealed class ShareMigrator(ShareServiceClient source, ShareServiceClien
         {
             if (MarkOf(stored) is null)
                 return await HasSameContentAsync(source, properties, target, stored);
-            if (stored.ContentLength != properties.ContentLength || stored.Metadata.Count != 1 || !string.Equals(stored.ContentType, properties.ContentType, StringComparison.Ordinal))
+            if (stored.ContentLength != properties.ContentLength || stored.Metadata.Count != 1 || ContentHeaders.Of(stored) != ContentHeaders.Of(properties))
                 return false;
             await using var copy = await OpenAsync(target, stored);
             await using var content = await OpenAsync(source, properties);
@@ -254,7 +254,7 @@ internal sealed class ShareMigrator(ShareServiceClient source, ShareServiceClien
         }
 
         private static async Task<bool> HasSameContentAsync(ShareFileClient source, ShareFileProperties properties, ShareFileClient target, ShareFileProperties stored) =>
-            properties.ContentLength == stored.ContentLength && string.Equals(properties.ContentType, stored.ContentType, StringComparison.Ordinal) &&
+            properties.ContentLength == stored.ContentLength && ContentHeaders.Of(properties) == ContentHeaders.Of(stored) &&
             TargetContainer.SameEntries(properties.Metadata, stored.Metadata) &&
             TargetContainer.SameBytes(await HashAsync(source, properties), await HashAsync(target, stored));
 
