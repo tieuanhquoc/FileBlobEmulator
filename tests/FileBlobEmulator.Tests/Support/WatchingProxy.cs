@@ -26,7 +26,13 @@ internal sealed class WatchingProxy : IAsyncDisposable
 
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
-    /// <summary>Gets method and address of a request. Returns null to pass it on, or a whole response.</summary>
+    /// <summary>
+    /// Closes the connection without an answer, and the server never gets the request. A test that kills the client needs
+    /// this, because a request that is passed on could still take effect after the client is gone.
+    /// </summary>
+    public const string Dropped = "";
+
+    /// <summary>Gets method and address of a request. Returns null to pass it on, <see cref="Dropped"/>, or a whole response.</summary>
     public Func<string, Task<string?>> OnRequest { get; set; } = _ => Task.FromResult<string?>(null);
 
     public static string Response(int status, string body, string type = "application/xml") =>

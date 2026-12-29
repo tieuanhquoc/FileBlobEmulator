@@ -326,9 +326,10 @@ public sealed class SharedTargetTests : IAsyncLifetime
         {
             proxy.OnRequest = request =>
             {
-                if (request.StartsWith("PUT", StringComparison.Ordinal) && request.Contains("/files/f?", StringComparison.Ordinal) && request.Contains(step, StringComparison.Ordinal))
-                    process.Kill();
-                return Task.FromResult<string?>(null);
+                if (!request.StartsWith("PUT", StringComparison.Ordinal) || !request.Contains("/files/f?", StringComparison.Ordinal) || !request.Contains(step, StringComparison.Ordinal))
+                    return Task.FromResult<string?>(null);
+                process.Kill();
+                return Task.FromResult<string?>(WatchingProxy.Dropped);
             };
             await process.WaitForExitAsync();
             Assert.NotEqual(0, process.ExitCode);
