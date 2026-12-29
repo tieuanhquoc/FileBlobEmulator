@@ -571,7 +571,9 @@ To move with only a short interruption, copy while the applications still use th
 | S3 | Current objects with headers, metadata and tags | Older versions, access rules, lifecycle rules, objects in Glacier |
 
 - What is not copied because of an error is listed as `NOT COPIED` and the rest continues. The exit code is 2 then.
-- Data in the target that the tool did not write is compared, not replaced. The same goes for metadata, access policies and access control lists of what is already there. `--overwrite`, or *Replace what is different here*, replaces them. What was deleted in the source is named and kept in the target.
+- Content types, encodings, languages, dispositions and cache settings are copied as they are in the source. A file that was uploaded there without a type has `application/octet-stream` here too, so a browser downloads it instead of showing it.
+- An empty folder that a tool keeps as an empty object with a `/` at the end of its name arrives as an empty folder.
+- Data in the target that the tool did not write is compared, not replaced. That includes the headers named above. Versions up to 1.2.0 compared only the type of them. To compare what they took for a copy once more, run the command with a new `--journal` file. The same goes for metadata, access policies and access control lists of what is already there. `--overwrite`, or *Replace what is different here*, replaces them. What was deleted in the source is named and kept in the target.
 - Applications can use the target during the copy. A blob or entity that somebody else writes at the same moment is kept and reported, and so is a snapshot that somebody takes of a copy. File shares have no way to check that in one step, so do not write to the same files during the copy.
 - Until a blob of several steps or a file is complete, it has `storage_migrator` in its metadata. The next run goes on with it after an interruption, but only when everything in it comes from the source. Otherwise it is kept and reported.
 - ETags, creation times of blobs and timestamps of entities are new.

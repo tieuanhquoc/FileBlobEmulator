@@ -58,13 +58,17 @@ internal sealed class BlobMigrator(SourceAddress source, BlobServiceClient targe
 
         report.Count("containers");
         var traits = await CanListTagsAsync(from) ? BlobTraits.Metadata | BlobTraits.Tags : BlobTraits.Metadata;
-        await Parallel.ForEachAsync(VersionsByNameAsync(from, traits), report.AtOnce(ParallelBlobs), async (versions, _) =>
+        var folders = new FolderMarkers();
+        // Something with snapshots is more than a marker.
+        var blobs = VersionsByNameAsync(from, traits).Where(versions => !folders.Take(versions[^1].Name, versions.Count == 1 ? versions[0].Properties.ContentLength : null));
+        await Parallel.ForEachAsync(blobs, report.AtOnce(ParallelBlobs), async (versions, _) =>
         {
             // Data Lake copies directories, together with their access control lists.
             if (lake is not null && versions[^1].Metadata.TryGetValue("hdi_isfolder", out var mark) && mark.Equals("true", StringComparison.OrdinalIgnoreCase))
                 return;
             await report.GuardAsync($"{from.Name}/{versions[^1].Name}", () => CopyBlobAsync(from, copies, versions));
         });
+        await folders.CopyAsync(from.Name, copies, report, async name => await from.GetBlobClient(name).ExistsAsync());
         copies?.ReportMissing();
         if (lake is not null)
             await report.GuardAsync($"directories and access control lists of {from.Name}", () => lake.CopyAsync(from.Name, destination, copies));
@@ -203,8 +207,7 @@ internal sealed class BlobMigrator(SourceAddress source, BlobServiceClient targe
             throw new InvalidDataException("it is in the archive tier, where nothing can be read. Move it to another tier first");
         if (copies is null)
         {
-            if (!TargetContainer.KeepsName(from, name))
-                throw new InvalidDataException("the name has parts such as '..' that cannot be sent in a URL");
+            TargetContainer.CheckName(from, name);
             report.Count("blobs");
             report.Count("bytes", versions.Sum(version => version.Properties.ContentLength ?? 0));
             return;

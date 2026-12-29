@@ -5,6 +5,7 @@ using Azure.Storage;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
+using Azure.Storage.Files.Shares.Models;
 
 namespace StorageMigrator;
 
@@ -15,6 +16,30 @@ internal sealed record SourceBlob(BlobType Type, long Length, BlobHttpHeaders He
     public string? Tier { get; init; }
     public bool IsSealed { get; init; }
     public long SequenceNumber { get; init; }
+
+    /// <summary>An empty folder, as Azure and the web page of the server show it.</summary>
+    public static SourceBlob Folder() => new(BlobType.Block, 0, new BlobHttpHeaders(), new Dictionary<string, string>(StringComparer.Ordinal) { ["hdi_isfolder"] = "true" },
+        () => Task.FromResult(new CheckedStream(Stream.Null, 0, null)));
+}
+
+/// <summary>
+/// The headers that a download returns, for blobs and files alike. Everything that is copied has to be compared too: a
+/// file with the right content and the wrong encoding or type does not open.
+/// </summary>
+internal sealed record ContentHeaders(string Type, string Encoding, string Language, string Disposition, string CacheControl)
+{
+    public static ContentHeaders Of(BlobHttpHeaders headers) =>
+        Create(headers.ContentType, headers.ContentEncoding, headers.ContentLanguage, headers.ContentDisposition, headers.CacheControl);
+
+    public static ContentHeaders Of(BlobProperties blob) =>
+        Create(blob.ContentType, blob.ContentEncoding, blob.ContentLanguage, blob.ContentDisposition, blob.CacheControl);
+
+    public static ContentHeaders Of(ShareFileProperties file) => Create(
+        file.ContentType, string.Join(", ", file.ContentEncoding ?? []), string.Join(", ", file.ContentLanguage ?? []), file.ContentDisposition, file.CacheControl);
+
+    // Services return this type for content that was stored without one.
+    private static ContentHeaders Create(string? type, string? encoding, string? language, string? disposition, string? cacheControl) =>
+        new(string.IsNullOrEmpty(type) ? "application/octet-stream" : type, encoding ?? "", language ?? "", disposition ?? "", cacheControl ?? "");
 }
 
 /// <summary>Writes blobs to a container of the target, and reads each one back to compare it.</summary>
@@ -105,15 +130,19 @@ internal sealed class TargetContainer
     }
 
     /// <summary>
-    /// Reports a name that would arrive as another one. The address of a blob is a URL, and URLs with parts such as ..
-    /// are shortened before they are sent.
+    /// Refuses a name that would arrive as another one. The address of a blob is a URL, and the SDK or the URL itself
+    /// leaves out some slashes and shortens parts such as .. before it is sent.
     /// </summary>
-    public static bool KeepsName(BlobContainerClient container, string name)
+    public static void CheckName(BlobContainerClient container, string name)
     {
         var path = container.GetBlobClient(name).Uri.AbsolutePath;
         var parent = container.Uri.AbsolutePath.TrimEnd('/') + "/";
-        return path.StartsWith(parent, StringComparison.Ordinal) && Uri.UnescapeDataString(path[parent.Length..]).Equals(name, StringComparison.Ordinal);
+        if (!path.StartsWith(parent, StringComparison.Ordinal) || !Uri.UnescapeDataString(path[parent.Length..]).Equals(name, StringComparison.Ordinal))
+            throw new InvalidDataException("the name would change on its way, because it begins or ends with a slash or has parts such as '..'. Rename it in the source");
     }
+
+    /// <summary>Says that the source still has a name which needs no copy of its own now.</summary>
+    public void See(string sourceName) => _journal.See(_prefix + sourceName);
 
     /// <param name="sourceName">Name of the blob in the source.</param>
     /// <param name="signature">Changes when anything about the blob changes in the source.</param>
@@ -121,8 +150,7 @@ internal sealed class TargetContainer
     public async Task CopyAsync(string sourceName, string signature, IReadOnlyList<Func<Task<SourceBlob>>> versions)
     {
         var name = _folder + sourceName;
-        if (!KeepsName(_client, name))
-            throw new InvalidDataException("the name has parts such as '..' that cannot be sent in a URL");
+        CheckName(_client, name);
         if (_placesTaken?.TryAdd(name, _source) is false)
             throw new InvalidDataException($"{_placesTaken[name]} has a blob for the same place, {_client.Name}/{name}. Choose another folder for one of them");
         var key = _prefix + sourceName;
@@ -367,7 +395,7 @@ internal sealed class TargetContainer
         var properties = (await stored.GetPropertiesAsync()).Value;
         // Only the content of an append blob grows, the others have their length from the start.
         if (properties.BlobType != blob.Type || properties.ContentLength > blob.Length || (blob.Type != BlobType.Append && properties.ContentLength != blob.Length) ||
-            properties.Metadata.Count != 1 || !string.Equals(properties.ContentType, blob.Headers.ContentType, StringComparison.Ordinal) ||
+            properties.Metadata.Count != 1 || ContentHeaders.Of(properties) != ContentHeaders.Of(blob.Headers) ||
             !SameEntries((await stored.GetTagsAsync()).Value.Tags, blob.Tags))
             return false;
         await using var content = (await stored.DownloadStreamingAsync()).Value.Content;
@@ -415,7 +443,7 @@ internal sealed class TargetContainer
         var blob = await version();
         var properties = (await stored.GetPropertiesAsync()).Value;
         return properties.ContentLength == blob.Length && properties.BlobType == blob.Type &&
-               string.Equals(properties.ContentType, blob.Headers.ContentType, StringComparison.Ordinal) &&
+               ContentHeaders.Of(properties) == ContentHeaders.Of(blob.Headers) &&
                SameEntries(properties.Metadata, blob.Metadata) && SameEntries((await stored.GetTagsAsync()).Value.Tags, blob.Tags) &&
                SameBytes(await HashAsync(blob), await HashAsync(stored));
     }
