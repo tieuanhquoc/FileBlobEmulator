@@ -179,7 +179,7 @@ public sealed class S3ContentTests
         var container = await NewContainerAsync(server);
         var expected = new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
         var refused = 0;
-        using var stopping = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var stopping = new CancellationTokenSource();
         var writers = Enumerable.Range(0, 8).Select(writer => Task.Run(async () =>
         {
             for (var index = 0; !stopping.IsCancellationRequested; index++)
@@ -202,15 +202,8 @@ public sealed class S3ContentTests
                     await Task.Delay(500);
             }
         })).ToList();
-        while (!stopping.IsCancellationRequested)
-        {
-            await Task.Delay(Random.Shared.Next(20, 300));
-            proxy.IsDown = Random.Shared.Next(3) == 0;
-            proxy.CutAll();
-            server.EnsureRunning();
-        }
-
-        proxy.IsDown = false;
+        await proxy.BreakDuringWorkAsync(server, TimeSpan.FromSeconds(15), () => Volatile.Read(ref refused) > 5 && expected.Count > 20);
+        await stopping.CancelAsync();
         await Task.WhenAll(writers);
         Assert.True(refused > 5, $"Only {refused} writes failed, too few to prove anything.");
         Assert.True(expected.Count > 20, $"Only {expected.Count} blobs were written, too few to prove anything.");

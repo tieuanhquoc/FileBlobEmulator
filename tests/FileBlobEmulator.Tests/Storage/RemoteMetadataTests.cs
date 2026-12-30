@@ -100,21 +100,14 @@ public sealed class RemoteMetadataTests
         await using var server = await StartThroughAsync(proxy);
         var container = (await Client(server).CreateBlobContainerAsync("box")).Value;
         var statuses = new ConcurrentDictionary<string, int>();
-        using var stopping = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var stopping = new CancellationTokenSource();
         var writers = Enumerable.Range(0, 8).Select(writer => Task.Run(async () =>
         {
             for (var index = 0; !stopping.IsCancellationRequested; index++)
                 statuses[$"{writer}-{index}"] = await UploadAsync(container, $"{writer}-{index}");
         })).ToList();
-        while (!stopping.IsCancellationRequested)
-        {
-            await Task.Delay(Random.Shared.Next(20, 400));
-            proxy.IsDown = Random.Shared.Next(3) == 0;
-            proxy.CutAll();
-            server.EnsureRunning();
-        }
-
-        proxy.IsDown = false;
+        await proxy.BreakDuringWorkAsync(server, TimeSpan.FromSeconds(20), () => statuses.Values.Count(status => status is 201) > 100 && statuses.Values.Count(status => status is 503) > 5);
+        await stopping.CancelAsync();
         await Task.WhenAll(writers);
         var names = (await NamesAsync(container)).ToHashSet();
         var acknowledged = statuses.Where(pair => pair.Value == 201).Select(pair => pair.Key).ToList();
@@ -176,6 +169,25 @@ public sealed class RemoteMetadataTests
         Assert.Equal(1, await second.StartExpectingExitAsync());
         Assert.Contains("in use by another server", second.Output, StringComparison.Ordinal);
         Assert.Equal(["2"], first.Database.Column("SELECT value FROM meta WHERE value NOT LIKE '__%'"));
+    }
+
+    /// <summary>Names such as users are common, and MySQL would go on with a table that is there already.</summary>
+    [Fact]
+    public async Task A_table_of_another_program_stops_an_upgrade()
+    {
+        Assert.SkipWhen(TestDatabase.IsLocal, NeedsServer);
+        await using var server = await EmulatorProcess.StartAsync();
+        await Client(server).CreateBlobContainerAsync("box");
+        await server.StopAsync();
+        server.Database.GoBackToVersion3();
+        server.Database.Run("CREATE TABLE users(id INT NOT NULL PRIMARY KEY)");
+        Assert.Equal(1, await server.StartExpectingExitAsync());
+        Assert.Contains("another program has a table of the same name", server.Output, StringComparison.Ordinal);
+        Assert.Equal(["3"], server.Database.Column("SELECT value FROM meta WHERE value NOT LIKE '__%'"));
+        // What the attempt has left behind does not get in the way.
+        server.Database.Run("DROP TABLE users");
+        await server.StartAgainAsync();
+        Assert.Equal(["box"], Client(server).GetBlobContainers().Select(container => container.Name));
     }
 
     /// <summary>

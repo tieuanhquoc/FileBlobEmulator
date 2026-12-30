@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
+using FileBlobEmulator.Auth;
 using FileBlobEmulator.Share;
 using FileBlobEmulator.Storage.Content;
 using FileBlobEmulator.Storage.Metadata;
@@ -20,13 +21,20 @@ internal sealed class StoreRestore(StorageEngine storage, BackupDirectory direct
     private readonly ConcurrentDictionary<string, NewChunk> _chunks = new(StringComparer.Ordinal);
 
     /// <summary>Returns true when the restored store has the content of every blob.</summary>
-    public static async Task<bool> RunAsync(StorageOptions options, string source, string? name, ILoggerFactory loggers)
+    /// <param name="options">The store to fill.</param>
+    /// <param name="mainName">What the settings call the main store.</param>
+    /// <param name="source">Directory with backups.</param>
+    /// <param name="name">Name of one of them, or null for the newest.</param>
+    /// <param name="loggers">For what is shown while it runs.</param>
+    public static async Task<bool> RunAsync(StorageOptions options, string mainName, string source, string? name, ILoggerFactory loggers)
     {
         var logger = loggers.CreateLogger<StoreRestore>();
         var directory = new BackupDirectory(source);
         var snapshot = directory.Open(name);
         CheckFits(snapshot);
         await snapshot.CheckTablesAsync();
+        // The server would refuse to start with what was restored.
+        Accounts.RequireOwnName(mainName, [.. snapshot.Texts("stores", "name"), .. snapshot.Texts("access_keys", "name")]);
 
         var storage = await StorageEngine.OpenAsync(options, loggers, () => { });
         await using (storage.ConfigureAwait(false))

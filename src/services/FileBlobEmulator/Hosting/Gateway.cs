@@ -1,3 +1,4 @@
+using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
 using Microsoft.AspNetCore.Http.Features;
 
@@ -23,9 +24,8 @@ public readonly record struct Site(SiteKind Kind, ServiceKind Service = default,
 /// </summary>
 /// <param name="Port">The port the server listens on. A proxy can publish it under another one.</param>
 /// <param name="Address">How clients reach the gateway. The name itself shows the web page.</param>
-/// <param name="Account">The account that is the first part of the other names.</param>
 /// <param name="GoesByPath">All services are under the one name of the address.</param>
-public sealed record Gateway(int Port, Uri Address, string Account, bool GoesByPath)
+public sealed record Gateway(int Port, Uri Address, bool GoesByPath)
 {
     /// <summary>
     /// The end of the names, for the EndpointSuffix of a connection string. The SDK for Python finds the account in a
@@ -44,12 +44,12 @@ public sealed record Gateway(int Port, Uri Address, string Account, bool GoesByP
         ["web"] = new Site(SiteKind.Website)
     };
 
-    public Site? Find(HttpRequest request) => GoesByPath
-        ? PathRouting.Find(request, request.HttpContext.Features.GetRequiredFeature<IHttpRequestFeature>().RawTarget, Account)
-        : Find(request.Host.Host);
+    public Site? Find(HttpRequest request, AccountDirectory accounts) => GoesByPath
+        ? PathRouting.Find(request, request.HttpContext.Features.GetRequiredFeature<IHttpRequestFeature>().RawTarget, accounts)
+        : Find(request.Host.Host, accounts);
 
     /// <summary>What a host name stands for, or null when it is none of this gateway.</summary>
-    public Site? Find(string host)
+    public Site? Find(string host, AccountDirectory accounts)
     {
         if (host.Equals(Address.Host, StringComparison.OrdinalIgnoreCase))
             return new Site(SiteKind.Page);
@@ -57,19 +57,20 @@ public sealed record Gateway(int Port, Uri Address, string Account, bool GoesByP
         if (!host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
             return null;
         var labels = host[..^suffix.Length].Split('.');
-        return labels.Length == 2 && StorageRequest.IsAccountLabel(labels[0], Account) && Sites.TryGetValue(labels[1], out var site)
-            ? site
-            : null;
+        if (labels.Length != 2 || StorageRequest.FindStoreOfLabel(accounts, labels[0], out _) is not { } store || !Sites.TryGetValue(labels[1], out var site))
+            return null;
+        // Only the main store has a website.
+        return site.Kind == SiteKind.Website && !store.IsMain ? null : site;
     }
 
-    /// <summary>The address of a service for clients. It has the account in its name, or goes without it.</summary>
-    public string EndpointOf(ServiceKind kind)
+    /// <summary>The address of a service for clients. It has the store in its name, or goes without it.</summary>
+    public string EndpointOf(ServiceKind kind, string store)
     {
         if (GoesByPath)
             return $"{Address.Scheme}://{Address.Authority}{PathRouting.PrefixOf(kind)}";
         // The first one, which is blob and not dfs.
         var name = Sites.First(site => site.Value == new Site(SiteKind.Storage, kind)).Key;
-        return $"{Address.Scheme}://{Account}.{name}.{Suffix}{(Address.IsDefaultPort ? "" : $":{Address.Port}")}";
+        return $"{Address.Scheme}://{store}.{name}.{Suffix}{(Address.IsDefaultPort ? "" : $":{Address.Port}")}";
     }
 
     /// <summary>

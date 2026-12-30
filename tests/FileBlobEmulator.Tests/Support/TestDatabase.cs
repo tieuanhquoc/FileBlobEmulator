@@ -130,11 +130,15 @@ public sealed class TestDatabase
         return values;
     }
 
-    /// <summary>Takes away what schema version 4 has added. For a store without content.</summary>
+    /// <summary>Takes away what the schema versions 4 and 5 have added. For a store without content.</summary>
     public void GoBackToVersion3()
     {
         // The name of the column that holds the names is quoted differently everywhere. No other value has one character.
         Run("UPDATE meta SET value = '3' WHERE value NOT LIKE '__%'");
+        Run("DROP TABLE permissions");
+        Run("DROP TABLE access_keys");
+        Run("DROP TABLE users");
+        Run("DROP TABLE stores");
         Run("DROP TABLE content_places");
         if (Kind is Postgres or Sqlite)
             Run("DROP INDEX chunks_by_place");

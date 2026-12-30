@@ -1,15 +1,19 @@
-import { type PeekedMessageItem, QueueClient, type QueueItem, QueueServiceClient } from "@azure/storage-queue";
+import { AnonymousCredential, newPipeline, type PeekedMessageItem, QueueClient, type QueueItem, QueueServiceClient } from "@azure/storage-queue";
 import { serverUrl } from "@/lib/base-path";
-import { type Page, pageSize, pipeline } from "./blobs";
+import { asPageUser, type Page, pageSize, pipelineOptions } from "./blobs";
 
 /** The most that the service shows at once. */
 export const maxPeek = 32;
 
+// The one for blobs cannot be shared, because it reads the answers of that service.
+const pipeline = newPipeline(new AnonymousCredential(), pipelineOptions);
+pipeline.factories.push(asPageUser);
+
 const serviceUrl = (account: string) => `${serverUrl("/api/queue")}/${account}`;
-const queue = (account: string, name: string) => new QueueClient(`${serviceUrl(account)}/${name}`, undefined, pipeline);
+const queue = (account: string, name: string) => new QueueClient(`${serviceUrl(account)}/${name}`, pipeline);
 
 export async function listQueues(account: string, prefix: string, next?: string, abortSignal?: AbortSignal): Promise<Page<QueueItem>> {
-    const service = new QueueServiceClient(serviceUrl(account), undefined, pipeline);
+    const service = new QueueServiceClient(serviceUrl(account), pipeline);
     const { value } = await service.listQueues({ prefix, abortSignal }).byPage({ maxPageSize: pageSize, continuationToken: next }).next();
     return { items: value?.queueItems ?? [], next: value?.continuationToken || undefined };
 }

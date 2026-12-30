@@ -19,6 +19,12 @@ export const nameRules: Record<ResourceKind, NameRule> = {
     tables: { hint: "3 to 63 letters and digits, starting with a letter.", allows: (name) => tableName.test(name) },
 };
 
+/** For stores, users, apps and keys. Clients use the names of stores and keys as the name of an account. */
+export const accountNameRule: NameRule = {
+    hint: "3 to 24 small letters and digits, starting with a letter.",
+    allows: (name) => /^[a-z][a-z0-9]{2,23}$/.test(name),
+};
+
 /** The part of a blob name after its last folder. A folder keeps its own name. */
 export function lastPart(name: string): string {
     const end = name.endsWith("/") ? name.length - 1 : name.length;

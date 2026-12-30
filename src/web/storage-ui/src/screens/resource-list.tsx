@@ -1,15 +1,17 @@
 import { type ReactNode, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, SearchLg, Trash01 } from "@untitledui/icons";
+import { Plus, SearchLg, Trash01, Users01 } from "@untitledui/icons";
 import type { SortDescriptor } from "react-aria-components";
 import { useLocation } from "wouter";
 import { countMessages } from "@/api/queues";
+import type { Session } from "@/api/session";
 import { Badge } from "@/components/base/badges/badges";
 import { Button } from "@/components/base/buttons/button";
 import { Input } from "@/components/base/input/input";
 import { countOf, formatAge, formatQuota, formatTime } from "@/lib/format";
 import type { ResourceKind } from "@/lib/names";
 import { type Resource, resourceKey, resourceTypes } from "@/lib/resources";
+import { canCreateIn, includes, roleFor } from "@/lib/rights";
 import { runAll } from "@/lib/run-all";
 import { useSession } from "@/lib/session-context";
 import { showResult } from "@/lib/toast";
@@ -23,6 +25,8 @@ import { Body, Card, CardBar, TopBar } from "@/ui/top-bar";
 import { AccessBadge } from "./access-choice";
 import { BucketCell, useHasBuckets } from "./bucket-choice";
 import { CreateResourceDialog } from "./create-resource-dialog";
+import { RoleBadge } from "./role-choice";
+import { WhoHasAccess } from "./who-has-access";
 
 export const LeaseBadge = () => (
     <Badge type="modern" size="sm">
@@ -47,7 +51,15 @@ function MessageCount({ queue }: { queue: string }) {
     return isPending ? <span className="text-quaternary">…</span> : (data?.toLocaleString("en") ?? "–");
 }
 
-function columnsOf(kind: ResourceKind, hasBuckets: boolean): Column<Resource>[] {
+function columnsOf(kind: ResourceKind, session: Session, hasBuckets: boolean): Column<Resource>[] {
+    const [name, ...others] = ownColumnsOf(kind, hasBuckets);
+    if (session.isAdmin) return [name!, ...others];
+    const roleOf = (row: Resource) => roleFor(session, resourceTypes[kind].service, row.name);
+    const role: Column<Resource> = { id: "role", label: "Your role", minWidth: 110, sortValue: (row) => roleOf(row) ?? "", render: (row) => <RoleBadge role={roleOf(row)} /> };
+    return [name!, role, ...others];
+}
+
+function ownColumnsOf(kind: ResourceKind, hasBuckets: boolean): Column<Resource>[] {
     const Icon = resourceTypes[kind].icon;
     const name: Column<Resource> = {
         id: "name",
@@ -87,18 +99,21 @@ function columnsOf(kind: ResourceKind, hasBuckets: boolean): Column<Resource>[] 
 const startSort: SortDescriptor = { column: "name", direction: "ascending" };
 
 export function ResourceList({ kind }: { kind: ResourceKind }) {
-    const { account } = useSession();
+    const session = useSession();
+    const { account, isAdmin } = session;
     const client = useQueryClient();
     const [, navigate] = useLocation();
-    const { one, many, title, icon, emptyText, list, delete: remove } = resourceTypes[kind];
+    const { service, one, many, title, icon, emptyText, list, delete: remove } = resourceTypes[kind];
+    const canCreate = canCreateIn(session, service);
     const [search, setSearch] = useState("");
     const [sort, setSort] = useState(startSort);
     const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-    const [dialog, setDialog] = useState<"new" | "delete">();
+    const [dialog, setDialog] = useState<"new" | "delete" | "access">();
     const prefix = useDebounced(search.trim());
     const { rows, isLoading, isRefreshing, error, onMore, isLoadingMore } = useList(resourceKey(kind, prefix), (next, signal) => list(account, prefix, next, signal));
     const hasBuckets = useHasBuckets();
-    const columns = useMemo(() => columnsOf(kind, hasBuckets), [kind, hasBuckets]);
+    const columns = useMemo(() => columnsOf(kind, session, hasBuckets), [kind, session, hasBuckets]);
+    const canManage = (name: string) => includes(roleFor(session, service, name), "Manager");
 
     const refresh = () => client.invalidateQueries({ queryKey: resourceKey(kind) });
     const names = [...selected];
@@ -111,7 +126,7 @@ export function ResourceList({ kind }: { kind: ResourceKind }) {
         showResult(result, "Deleted", one, many);
     };
 
-    const newButton = (
+    const newButton = canCreate && (
         <Button size="sm" iconLeading={Plus} onPress={() => setDialog("new")}>
             {`New ${one}`}
         </Button>
@@ -150,7 +165,7 @@ export function ResourceList({ kind }: { kind: ResourceKind }) {
                                 </Button>
                             </Message>
                         ) : (
-                            <Message icon={icon} title={`No ${many} yet`} text={emptyText}>
+                            <Message icon={icon} title={`No ${many} yet`} text={isAdmin || canCreate ? emptyText : `None of the ${many} that you have access to exists.`}>
                                 {newButton}
                             </Message>
                         )
@@ -163,7 +178,7 @@ export function ResourceList({ kind }: { kind: ResourceKind }) {
                             nameOf={(row) => row.name}
                             onOpen={(row) => navigate(`/${kind}/${row.name}`)}
                             selected={selected}
-                            onSelect={setSelected}
+                            onSelect={rows.some((row) => canManage(row.name)) ? setSelected : undefined}
                             sort={sort}
                             onSort={setSort}
                             onMore={onMore}
@@ -171,13 +186,23 @@ export function ResourceList({ kind }: { kind: ResourceKind }) {
                         />
                     )}
                     <SelectionBar count={selected.size} onClear={() => setSelected(new Set())}>
-                        <Button size="xs" color="secondary-destructive" iconLeading={Trash01} onPress={() => setDialog("delete")}>
-                            Delete
-                        </Button>
+                        {isAdmin && names.length === 1 && (
+                            <Button size="xs" color="secondary" iconLeading={Users01} onPress={() => setDialog("access")}>
+                                Who has access
+                            </Button>
+                        )}
+                        {names.every(canManage) ? (
+                            <Button size="xs" color="secondary-destructive" iconLeading={Trash01} onPress={() => setDialog("delete")}>
+                                Delete
+                            </Button>
+                        ) : (
+                            <span className="text-sm text-tertiary">Your role cannot delete all of these</span>
+                        )}
                     </SelectionBar>
                 </Card>
             </Body>
             {dialog === "new" && <CreateResourceDialog kind={kind} onClose={() => setDialog(undefined)} />}
+            {dialog === "access" && names[0] !== undefined && <WhoHasAccess kind={kind} name={names[0]} onClose={() => setDialog(undefined)} />}
             {dialog === "delete" && (
                 <DeleteDialog
                     title={`Delete ${what}?`}

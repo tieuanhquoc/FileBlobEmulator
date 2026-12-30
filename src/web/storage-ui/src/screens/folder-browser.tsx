@@ -8,6 +8,7 @@ import { openStore, type StoreKind } from "@/lib/file-store";
 import { mergeFolders } from "@/lib/folders";
 import { crumbsOf, lastPart } from "@/lib/names";
 import { resourceKey } from "@/lib/resources";
+import { includes, roleFor } from "@/lib/rights";
 import { useSession } from "@/lib/session-context";
 import { useList } from "@/lib/use-list";
 import { ErrorMessage } from "@/ui/message";
@@ -113,9 +114,11 @@ function Folders({ kind, place, hidden, added, onOpen }: FoldersProps) {
 }
 
 function Containers({ added, onOpen }: { added: string[]; onOpen: (name: string) => void }) {
-    const { account } = useSession();
-    const list = useList(resourceKey("containers", "all", "names"), (next, signal) => listContainers(account, "", next, signal));
-    return <Choices list={list} names={list.rows.map(({ name }) => name)} added={added} labelOf={String} icon={Container} emptyText="No containers." onOpen={onOpen} />;
+    const session = useSession();
+    const list = useList(resourceKey("containers", "all", "names"), (next, signal) => listContainers(session.account, "", next, signal));
+    // Something is put into the one that is chosen here.
+    const names = list.rows.map(({ name }) => name).filter((name) => includes(roleFor(session, "blob", name), "Writer"));
+    return <Choices list={list} names={names} added={added} labelOf={String} icon={Container} emptyText="No containers." onOpen={onOpen} />;
 }
 
 type ListState = Pick<ReturnType<typeof useList>, "isLoading" | "error" | "onRetry" | "onMore" | "isLoadingMore">;

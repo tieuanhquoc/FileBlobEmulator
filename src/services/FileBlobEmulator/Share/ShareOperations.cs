@@ -8,9 +8,9 @@ namespace FileBlobEmulator.Share;
 /// </summary>
 internal static class ShareOperations
 {
-    public static readonly Operation ListShares = new("ListShares", "", "s", "l");
+    public static readonly Operation ListShares = new("ListShares", "", "s", "l") { HandlerChecksRights = true };
 
-    public static readonly Operation CreateShare = new("CreateShare", "", "c", "cw", IsWrite: true);
+    public static readonly Operation CreateShare = new("CreateShare", "", "c", "cw", IsWrite: true) { AlreadyExistsCode = "ShareAlreadyExists" };
     public static readonly Operation GetShare = new("GetShareProperties", "", "c", "r");
     public static readonly Operation SetShare = new("SetShareProperties", "", "c", "w", IsWrite: true);
     public static readonly Operation DeleteShare = new("DeleteShare", "", "c", "d", IsWrite: true);

@@ -25,7 +25,7 @@ public sealed partial class BlobProtocol
     private sealed record Target(ContainerRow Container, string Name, BlobRow? Existing, Lease? Lease, long RowId, string? VersionId);
 
     private static Target OpenForCreate(WriteDb db, StorageRequest request, Grant grant, BlobRetention retention) =>
-        OpenForCreate(db, request, grant, retention, db.GetContainer(ContainerOf(request)), BlobOf(request));
+        OpenForCreate(db, request, grant, retention, db.GetContainer(request.Key), BlobOf(request));
 
     private static Target OpenForCreate(
         WriteDb db, StorageRequest request, Grant grant, BlobRetention retention, ContainerRow container, string name)
@@ -129,7 +129,7 @@ public sealed partial class BlobProtocol
         var chunk = await ReceiveBlockAsync(request, grant, MaxBlock);
         await CommitAsync(chunk, db =>
         {
-            var container = db.GetContainer(ContainerOf(request));
+            var container = db.GetContainer(request.Key);
             var name = BlobOf(request);
             var existing = db.FindBlob(container.Id, name)?.Require(BlobTypes.Block);
             Lease.CheckWrite(existing?.Lease, request.Header("x-ms-lease-id"), "Blob", request.Now);

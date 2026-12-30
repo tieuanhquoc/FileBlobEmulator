@@ -13,6 +13,7 @@ const deleteSelected = (page: Page) => inSelection(page, "Delete");
 test.describe("signing in", () => {
     test("refuses a wrong key and accepts a connection string", async ({ page, server }) => {
         await page.goto(server.url);
+        await page.getByRole("tab", { name: "Account key" }).click();
         const field = page.getByLabel("Account key or connection string");
         await field.fill("d3Jvbmc=");
         await field.press("Enter");
@@ -24,8 +25,7 @@ test.describe("signing in", () => {
         await page.reload();
         await expect(page.getByRole("heading", { name: "Containers", level: 1 })).toBeVisible();
 
-        await page.getByRole("button", { name: server.account }).click();
-        await page.getByRole("menuitem", { name: "Sign out" }).click();
+        await page.getByRole("button", { name: "Sign out" }).click();
         await expect(page.getByRole("heading", { name: "Sign in to storage" })).toBeVisible();
     });
 
@@ -89,10 +89,7 @@ test.describe("signing in", () => {
         const url = server.url.replace("localhost", "storage.test");
         const name = await server.newContainer();
         await server.putBlob(name, "a.txt", "plain");
-        await page.goto(url);
-        await page.getByLabel("Account key or connection string").fill(server.key);
-        await page.getByRole("button", { name: "Sign in" }).click();
-        await expect(page.getByRole("heading", { name: "Containers", level: 1 })).toBeVisible();
+        await signIn(page, server, url);
         expect(await page.evaluate(() => isSecureContext)).toBe(false);
 
         await page.goto(`${url}/containers/${name}?blob=a.txt`);
@@ -933,14 +930,13 @@ test("works on a narrow screen", async ({ storage: page, server }) => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-test("the theme can be changed in two places", async ({ storage: page, server }) => {
+test("the theme can be changed in two places", async ({ storage: page }) => {
     const dark = () => page.evaluate(() => document.documentElement.classList.contains("dark-mode"));
     const before = await dark();
     const other = before ? "light" : "dark";
     await page.keyboard.press("ControlOrMeta+K");
     await page.getByRole("menuitem", { name: `Switch to ${other} theme` }).click();
     await expect.poll(dark).toBe(!before);
-    await page.getByRole("button", { name: server.account }).click();
-    await page.getByRole("menuitem", { name: /theme/i }).click();
+    await page.getByRole("button", { name: `${before ? "Dark" : "Light"} theme` }).click();
     await expect.poll(dark).toBe(before);
 });

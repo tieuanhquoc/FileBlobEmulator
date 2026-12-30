@@ -10,7 +10,7 @@ import { ButtonUtility } from "@/components/base/buttons/button-utility";
 import type { FileStore } from "@/lib/file-store";
 import { formatSizeWithBytes, formatTime } from "@/lib/format";
 import { lastPart } from "@/lib/names";
-import { useSession } from "@/lib/session-context";
+import { useRights, useSession } from "@/lib/session-context";
 import { showDone } from "@/lib/toast";
 import { DeleteDialog } from "@/ui/delete-dialog";
 import { Properties } from "@/ui/properties";
@@ -25,6 +25,7 @@ const tabs = [
 
 export function FilePanel({ store, name, onClose }: { store: FileStore; name: string; onClose: () => void }) {
     const { account } = useSession();
+    const { canWrite } = useRights("shares", store.name);
     const client = useQueryClient();
     const [isDeleting, setIsDeleting] = useState(false);
     const { data: file, error } = useQuery({ queryKey: store.key("file", name), queryFn: ({ signal }) => readFile(account, store.name, name, signal) });
@@ -47,7 +48,7 @@ export function FilePanel({ store, name, onClose }: { store: FileStore; name: st
                     <Button size="sm" color="secondary" iconLeading={Download01} href={store.url(name)} download={lastPart(name)}>
                         Download
                     </Button>
-                    <ButtonUtility icon={Trash01} tooltip="Delete file" className="ml-auto" onPress={() => setIsDeleting(true)} />
+                    {canWrite && <ButtonUtility icon={Trash01} tooltip="Delete file" className="ml-auto" onPress={() => setIsDeleting(true)} />}
                 </>
             }
         >

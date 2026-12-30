@@ -26,7 +26,7 @@ public sealed partial class BlobProtocol(
 
     public ServiceKind Kind => ServiceKind.Blob;
 
-    public async Task<ResourceAccess?> LoadAccessAsync(string resource) =>
+    public async Task<ResourceAccess?> LoadAccessAsync(ResourceKey resource) =>
         await storage.Database.ReadAsync(db => db.FindContainer(resource)) is { } container
             ? new ResourceAccess(container.PublicAccess, container.Policies)
             : null;
@@ -135,8 +135,6 @@ public sealed partial class BlobProtocol(
 
     // ---- Shared by the handlers ----
 
-    private static string ContainerOf(StorageRequest request) => request.Resource!;
-
     private static string BlobOf(StorageRequest request) => request.Item!.Length <= 1024
         ? request.Item
         : throw new StorageException(400, "InvalidResourceName", "A blob name can have at most 1024 characters.");
@@ -156,7 +154,7 @@ public sealed partial class BlobProtocol(
     }
 
     private async ValueTask<BlobRetention> RetentionAsync(StorageRequest request) =>
-        new(storage, options.BlobVersioning, await properties.DeletedBlobDaysAsync(), request.Now);
+        new(storage, options.BlobVersioning, await properties.DeletedBlobDaysAsync(request.Store), request.Now);
 
     private static Func<string, bool> MatchTags(string container, Dictionary<string, string> tags) =>
         expression => BlobTagFilter.Parse(expression).Matches(container, tags);
@@ -168,7 +166,7 @@ public sealed partial class BlobProtocol(
 
     /// <summary>Loads container and base blob for a change, and checks lease and preconditions.</summary>
     private static (ContainerRow Container, BlobRow Blob) OpenForWrite(WriteDb db, StorageRequest request) =>
-        OpenForWrite(db, request, db.GetContainer(ContainerOf(request)), BlobOf(request));
+        OpenForWrite(db, request, db.GetContainer(request.Key), BlobOf(request));
 
     private static (ContainerRow Container, BlobRow Blob) OpenForWrite(WriteDb db, StorageRequest request, ContainerRow container, string name)
     {

@@ -74,7 +74,7 @@ internal static class ContentTransfer
     }
 
     private static ContentOwner OwnerOf(StorageRequest request, ContentKind kind) =>
-        new(request.Service == ServiceKind.File, request.Resource ?? "", request.Item ?? "", kind == ContentKind.Whole);
+        new(request.Service == ServiceKind.File, request.Key, request.Item ?? "", kind == ContentKind.Whole);
 
     private const string SourceCrc64Header = "x-ms-source-content-crc64";
     private const string SourceMd5Header = "x-ms-source-content-md5";

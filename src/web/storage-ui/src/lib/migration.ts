@@ -22,10 +22,13 @@ export interface Choice {
     folder: string;
 }
 
-/** Everything typed and chosen for a migration. It has keys, so it lives only in the memory of the page. */
-export interface MigrationDraft {
+interface SourceChoice {
     source: SourceFields;
     options: MigrationOptions;
+}
+
+/** Where things go. That is about the containers of one store, and wrong for another one. */
+interface Decisions {
     choices: Record<string, Choice>;
     /** Buckets for containers that do not exist yet. */
     buckets: Record<string, string>;
@@ -33,13 +36,30 @@ export interface MigrationDraft {
     added: Place[];
 }
 
+/** A migration to one store, as it is on the screen. */
+export interface MigrationDraft extends SourceChoice, Decisions {}
+
+/** Everything typed and chosen. It has keys, so it lives only in the memory of the page. */
+export interface TypedMigration extends SourceChoice {
+    decisions: Record<string, Decisions>;
+}
+
+const undecided: Decisions = { choices: {}, buckets: {}, added: [] };
+
 export const emptyDraft: MigrationDraft = {
     source: { kind: "account", connection: "", link: "", endpoint: "", region: "", accessKey: "", secretKey: "", bucket: "" },
     options: { overwrite: false, queueMessages: false, dataLake: false },
-    choices: {},
-    buckets: {},
-    added: [],
+    ...undecided,
 };
+
+export const draftFor = (store: string, { source, options, decisions }: TypedMigration): MigrationDraft => ({ source, options, ...(decisions[store] ?? undecided) });
+
+export function withDraft(store: string, typed: TypedMigration | undefined, { source, options, ...decided }: MigrationDraft): TypedMigration {
+    return { source, options, decisions: { ...typed?.decisions, [store]: decided } };
+}
+
+/** Decisions about another source say nothing about this one, in no store. */
+export const withSource = (typed: MigrationDraft, source: SourceFields): TypedMigration => ({ source, options: typed.options, decisions: {} });
 
 /** After the page was loaded again. The server does not tell the keys. */
 export function draftOf({ source, overwrite, queueMessages, dataLake }: MigrationRun): MigrationDraft {
@@ -57,10 +77,11 @@ export const hasKeys = ({ kind, connection, link, accessKey, secretKey }: Source
 /** In a container this is the container itself, which nobody expects. */
 export const isLocalAddress = (text: string): boolean => /\blocalhost\b|\b127\.0\.0\.1\b|\[::1\]|UseDevelopmentStorage/i.test(text);
 
-export function toInput({ source, options }: MigrationDraft, items?: MigrationTarget[]): MigrationInput {
+export function toInput(store: string, { source, options }: MigrationDraft, items?: MigrationTarget[]): MigrationInput {
     const { kind, connection, link, bucket, endpoint, region, accessKey, secretKey } = source;
-    if (kind !== "s3") return { ...options, source: (kind === "account" ? connection : link).trim(), items };
+    if (kind !== "s3") return { ...options, store, source: (kind === "account" ? connection : link).trim(), items };
     return {
+        store,
         overwrite: options.overwrite,
         queueMessages: false,
         dataLake: false,

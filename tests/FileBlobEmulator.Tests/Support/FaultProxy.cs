@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -73,6 +74,28 @@ public sealed class FaultProxy : IAsyncDisposable
     {
         foreach (var link in _links.Keys)
             link.Close();
+    }
+
+    /// <summary>
+    /// Breaks the connection again and again while clients work, until they have enough done. After a fixed time only, a
+    /// server with a slow database has done hardly anything, and the test proves nothing.
+    /// </summary>
+    /// <param name="server">The server behind the connection. It has to survive this.</param>
+    /// <param name="atLeast">How long to go on also when enough is done.</param>
+    /// <param name="isEnough">Whether the test can prove something with what has been done.</param>
+    public async Task BreakDuringWorkAsync(EmulatorProcess server, TimeSpan atLeast, Func<bool> isEnough)
+    {
+        var watch = Stopwatch.StartNew();
+        // The test itself complains when there was too little work.
+        while (watch.Elapsed < atLeast || (!isEnough() && watch.Elapsed < TimeSpan.FromMinutes(2)))
+        {
+            await Task.Delay(Random.Shared.Next(20, 400));
+            IsDown = Random.Shared.Next(3) == 0;
+            CutAll();
+            server.EnsureRunning();
+        }
+
+        IsDown = false;
     }
 
     public async ValueTask DisposeAsync()

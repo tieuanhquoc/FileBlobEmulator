@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Azure.Core.Pipeline;
 
 namespace FileBlobEmulator.Tests.Support;
@@ -32,6 +33,30 @@ internal sealed class Browser : IDisposable
     {
         using var response = await SendAsync(HttpMethod.Post, "/api/session", JsonContent.Create(new { key, account }));
         return response.StatusCode;
+    }
+
+    public static async Task<Browser> SignedInAsync(EmulatorProcess server, string user, string password)
+    {
+        var browser = new Browser(server);
+        Assert.Equal(HttpStatusCode.OK, await browser.SignInUserAsync(user, password));
+        return browser;
+    }
+
+    public async Task<HttpStatusCode> SignInUserAsync(string user, string password) => (await CallAsync(HttpMethod.Post, "session", new { user, password })).Status;
+
+    /// <summary>Calls the API of the page.</summary>
+    public async Task<(HttpStatusCode Status, JsonElement Answer)> CallAsync(HttpMethod method, string route, object? input = null)
+    {
+        using var response = await SendAsync(method, "/api/" + route, input is null ? null : JsonContent.Create(input));
+        return (response.StatusCode, await response.Content.ReadFromJsonAsync<JsonElement>());
+    }
+
+    /// <summary>Calls the API of the page and fails the test when that is refused.</summary>
+    public async Task<JsonElement> DoAsync(HttpMethod method, string route, object? input = null)
+    {
+        var (status, answer) = await CallAsync(method, route, input);
+        Assert.True(status == HttpStatusCode.OK, $"{method} {route}: {(int)status} {answer}");
+        return answer;
     }
 
     public async Task<HttpStatusCode> StatusAsync(HttpMethod method, string path, params (string Name, string Value)[] headers)

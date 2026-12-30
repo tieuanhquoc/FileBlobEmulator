@@ -4,7 +4,7 @@ import type { FileStore } from "./file-store";
 
 export interface Upload {
     id: number;
-    store: Pick<FileStore, "key" | "upload">;
+    store: Pick<FileStore, "account" | "name" | "key" | "upload">;
     /** With its folders. */
     name: string;
     file: File;

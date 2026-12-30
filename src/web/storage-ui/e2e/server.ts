@@ -180,8 +180,9 @@ export class StorageServer {
     }
 }
 
-export async function signIn(page: Page, server: StorageServer): Promise<void> {
-    await page.goto(server.url);
+export async function signIn(page: Page, server: StorageServer, url = server.url): Promise<void> {
+    await page.goto(url);
+    await page.getByRole("tab", { name: "Account key" }).click();
     await page.getByLabel("Account key or connection string").fill(server.key);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByRole("heading", { name: "Containers", level: 1 })).toBeVisible();

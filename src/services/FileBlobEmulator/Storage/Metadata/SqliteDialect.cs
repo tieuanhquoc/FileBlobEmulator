@@ -76,11 +76,12 @@ public sealed class SqliteDialect(string path) : SqlDialect
             .. version < 1 ? SqliteSchema.Version1 : [],
             .. version < 2 ? SqliteSchema.ToVersion2 : [],
             .. version < 3 ? Schema.ToVersion3 : [],
-            .. Schema.ToVersion4
+            .. version < Schema.FirstWithPlaces ? Schema.ToVersion4 : [],
+            .. Schema.ToVersion5
         ];
         foreach (var statement in statements)
             Run(connection, WithTypes(statement));
-        if (version > 0 && content is not null)
+        if (version is > 0 and < Schema.FirstWithPlaces && content is not null)
             SavePlace(connection, content);
         SaveVersion(connection);
         Run(connection, "COMMIT");

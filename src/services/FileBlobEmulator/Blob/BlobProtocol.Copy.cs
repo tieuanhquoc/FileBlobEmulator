@@ -65,7 +65,8 @@ public sealed partial class BlobProtocol
         var saved = await storage.Database.WriteAsync(db =>
         {
             var from = FindSource(db, request, source).Require(BlobTypes.Page);
-            var origin = $"{ContainerOf(source)}/{from.Name}";
+            // The slash in front keeps a store apart from a container of the same name in the main store.
+            var origin = $"{(source.Store.IsMain ? "" : "/")}{source.Key.Stored}/{from.Name}";
             var target = OpenForCreate(db, request, grant, retention);
             if (target.Existing is { } existing)
                 CheckNextIncrement(existing, origin, moment);
@@ -204,7 +205,7 @@ public sealed partial class BlobProtocol
     {
         try
         {
-            var container = db.GetContainer(ContainerOf(source));
+            var container = db.GetContainer(source.Key);
             var blob = CheckIncremental(GetAddressed(db, container.Id, source), source);
             Lease.CheckRead(blob.Lease, request.Header("x-ms-source-lease-id"), "Blob", request.Now);
             Conditions.FromSource(request).CheckWrite(blob.ETag, blob.LastModified, MatchTags(container.Name, blob.Tags));
@@ -240,6 +241,6 @@ public sealed partial class BlobProtocol
         OpenContentAsync(storage, request, (db, _) =>
         {
             var row = FindSource(db, request, source);
-            return (db.GetContainer(ContainerOf(source)), row);
+            return (db.GetContainer(source.Key), row);
         }, range);
 }

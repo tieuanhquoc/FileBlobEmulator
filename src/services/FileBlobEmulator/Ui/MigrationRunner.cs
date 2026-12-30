@@ -12,6 +12,7 @@ using FileBlobEmulator.Hosting;
 using FileBlobEmulator.Http;
 using FileBlobEmulator.Storage;
 using FileBlobEmulator.Storage.Content;
+using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Ui;
 
@@ -20,7 +21,8 @@ namespace FileBlobEmulator.Ui;
 /// own, which uses the ports of this server like every other client. So it cannot harm the store, and nothing of it is
 /// left in the server when it ends. One copy runs at a time.
 /// </summary>
-internal sealed class MigrationRunner(StorageEngine storage, ServerOptions options, IHostApplicationLifetime lifetime, ILogger<MigrationRunner> logger)
+internal sealed class MigrationRunner(
+    StorageEngine storage, Accounts accounts, ServerOptions options, IHostApplicationLifetime lifetime, ILogger<MigrationRunner> logger)
 {
     // The tool ends itself after 8 seconds. While the server stops, there is less time, because Docker ends it after 10.
     private static readonly TimeSpan TimeToStop = TimeSpan.FromSeconds(12);
@@ -47,7 +49,9 @@ internal sealed class MigrationRunner(StorageEngine storage, ServerOptions optio
     private static string ProgramPath => Path.Combine(AppContext.BaseDirectory, "migrator", "StorageMigrator.dll");
 
     /// <summary>Starts to copy. Returns the reason when that is not possible.</summary>
-    public async Task<string?> StartAsync(MigrationInput input)
+    /// <param name="input">What to copy.</param>
+    /// <param name="store">The store it goes to.</param>
+    public async Task<string?> StartAsync(MigrationInput input, StoreScope store)
     {
         if (Check(input) is { } mistake)
             return mistake;
@@ -81,7 +85,7 @@ internal sealed class MigrationRunner(StorageEngine storage, ServerOptions optio
             }
 
             _run = run;
-            _reading = FollowAsync(_process, run, TaskFor(input));
+            _reading = FollowAsync(_process, run, store, TaskFor(input, store));
         }
 
         logger.LogInformation("Migration started, {Step} of {Source}", input.Items is null ? "check" : "copy", _run.Source.Label);
@@ -189,7 +193,7 @@ internal sealed class MigrationRunner(StorageEngine storage, ServerOptions optio
         }
     }
 
-    private async Task FollowAsync(Process process, MigrationRun run, string task)
+    private async Task FollowAsync(Process process, MigrationRun run, StoreScope store, string task)
     {
         // Leaves the lock of the caller first.
         await Task.Yield();
@@ -200,7 +204,7 @@ internal sealed class MigrationRunner(StorageEngine storage, ServerOptions optio
             while (await process.StandardOutput.ReadLineAsync() is { } line)
             {
                 if (run.Read(line) is { } container)
-                    await SendAsync(process, await PrepareAsync(run, container));
+                    await SendAsync(process, await PrepareAsync(run, store, container));
             }
 
             await errors;
@@ -228,14 +232,14 @@ internal sealed class MigrationRunner(StorageEngine storage, ServerOptions optio
     }
 
     /// <summary>Lets the content of a new container go to the bucket that was chosen for it. The tool waits for the answer.</summary>
-    private async Task<string> PrepareAsync(MigrationRun run, string container)
+    private async Task<string> PrepareAsync(MigrationRun run, StoreScope store, string container)
     {
         string? error = null;
         if (run.BucketOf(container) is { } bucket)
         {
             try
             {
-                if (!await storage.Places!.ChooseAsync(container, bucket))
+                if (!await storage.Places!.ChooseAsync(store.Resource(container), bucket))
                     error = "The container was deleted in the meantime.";
             }
             catch (Exception ex) when (ex is StoreException or StorageUnavailableException)
@@ -268,10 +272,10 @@ internal sealed class MigrationRunner(StorageEngine storage, ServerOptions optio
             logger.LogWarning("Migration tool: {Line}", run.WithoutSecrets(line));
     }
 
-    private string TaskFor(MigrationInput input) => JsonSerializer.Serialize(new
+    private string TaskFor(MigrationInput input, StoreScope store) => JsonSerializer.Serialize(new
     {
         source = input.Source!.Trim(),
-        target = OwnConnectionString(),
+        target = OwnConnectionString(accounts.Current.NameOf(store)),
         targetCertificate = options.Certificate?.GetCertHashString(HashAlgorithmName.SHA256),
         s3 = MigrationSource.IsS3(input.Source.Trim())
             ? new { endpoint = NullIfEmpty(input.S3!.Endpoint), region = NullIfEmpty(input.S3.Region), accessKey = input.S3.AccessKey, secretKey = input.S3.SecretKey }
@@ -291,12 +295,13 @@ internal sealed class MigrationRunner(StorageEngine storage, ServerOptions optio
         var address => address.MapToIPv4().ToString()
     };
 
-    private string OwnConnectionString()
+    // The account key of the settings opens every store.
+    private string OwnConnectionString(string store)
     {
         var scheme = options.Certificate is null ? "http" : "https";
         string Endpoint(string setting, ServiceKind kind) =>
-            options.Ports.Where(port => port.Value == kind).Select(port => $"{setting}={scheme}://{OwnHost}:{port.Key}/{options.Account.Name};").FirstOrDefault() ?? "";
-        return $"DefaultEndpointsProtocol={scheme};AccountName={options.Account.Name};AccountKey={Convert.ToBase64String(options.Account.Keys[0])};" +
+            options.Ports.Where(port => port.Value == kind).Select(port => $"{setting}={scheme}://{OwnHost}:{port.Key}/{store};").FirstOrDefault() ?? "";
+        return $"DefaultEndpointsProtocol={scheme};AccountName={store};AccountKey={Convert.ToBase64String(options.Account.Keys[0])};" +
                Endpoint("BlobEndpoint", ServiceKind.Blob) + Endpoint("QueueEndpoint", ServiceKind.Queue) + Endpoint("TableEndpoint", ServiceKind.Table) +
                Endpoint("FileEndpoint", ServiceKind.File);
     }

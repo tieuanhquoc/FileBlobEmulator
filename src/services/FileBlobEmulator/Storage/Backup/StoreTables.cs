@@ -78,6 +78,23 @@ internal static class StoreTables
 
     public static readonly StoreTable[] All =
     [
+        new("stores", [Text("name"), Number("created")],
+            "SELECT name, created FROM stores",
+            "INSERT INTO stores(name, created) VALUES(?1, ?2)",
+            "SELECT COUNT(*) FROM stores"),
+        new("users", [Text("name"), Text("password"), Number("must_change"), Number("is_admin"), Number("disabled"), Number("created"), Number("last_used")],
+            "SELECT name, password, must_change, is_admin, disabled, created, last_used FROM users",
+            "INSERT INTO users(name, password, must_change, is_admin, disabled, created, last_used) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "SELECT COUNT(*) FROM users"),
+        // The secrets stay encrypted with the account key. A server with another one can restore them, but not use them.
+        new("access_keys", [Text("name"), Text("store"), Text("user_name"), Text("secret"), Number("created"), Number("last_used")],
+            "SELECT name, store, user_name, secret, created, last_used FROM access_keys",
+            "INSERT INTO access_keys(name, store, user_name, secret, created, last_used) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            "SELECT COUNT(*) FROM access_keys"),
+        new("permissions", [Id, Text("user_name"), Text("store"), Text("service"), Text("name"), Text("role")],
+            "SELECT id, user_name, store, service, name, role FROM permissions ORDER BY id",
+            "INSERT INTO permissions(user_name, store, service, name, role) VALUES(?1, ?2, ?3, ?4, ?5)",
+            "SELECT COUNT(*) FROM permissions"),
         new("service_properties", [Text("service"), Text("xml")],
             "SELECT service, xml FROM service_properties",
             "INSERT INTO service_properties(service, xml) VALUES(?1, ?2)",

@@ -3,8 +3,11 @@ using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
+using Azure.Storage.Files.DataLake;
+using Azure.Storage.Files.Shares;
 using Azure.Storage.Queues;
 using FileBlobEmulator.Tests.Support;
+using DataLakeGetPathsOptions = Azure.Storage.Files.DataLake.Models.DataLakeGetPathsOptions;
 
 namespace FileBlobEmulator.Tests.Storage;
 
@@ -12,8 +15,8 @@ namespace FileBlobEmulator.Tests.Storage;
 /// Fixtures/store-version-1.zip was written on 2026-12-24 by the server of commit 56535fe, the only release with
 /// schema version 1, store-version-2.zip on 2026-12-25 by the server of commit e49753c, and store-version-3.zip on
 /// 2026-12-28 by the server of commit 4ebb27e, all with the same content. store-version-3-s3.zip is from that server too,
-/// with the objects of the bucket in the folder objects. They
-/// are not generated here, because then they would show what the current code believes those versions looked like.
+/// with the objects of the bucket in the folder objects. store-version-4.zip was written on 2026-12-30 by the server of
+/// commit ae0897a, with a file share and a file system on top. They are not generated here, because then they would show what the current code believes those versions looked like.
 /// </summary>
 public sealed class UpgradeTests
 {
@@ -21,6 +24,7 @@ public sealed class UpgradeTests
     [InlineData("store-version-1.zip")]
     [InlineData("store-version-2.zip")]
     [InlineData("store-version-3.zip")]
+    [InlineData("store-version-4.zip")]
     public async Task A_store_of_an_older_version_opens_with_everything_in_it(string fixture)
     {
         Assert.SkipUnless(TestDatabase.IsLocal && !TestContent.IsS3, "The stores were written with files and SQLite.");
@@ -29,6 +33,9 @@ public sealed class UpgradeTests
         await server.StartAgainAsync();
         await CheckBlobsAsync(server);
         await CheckQueueAndTableAsync(server);
+        if (fixture is "store-version-4.zip")
+            await CheckShareAndLakeAsync(server);
+        await CheckStoresAsync(server);
         await server.StopAsync();
         await StoreCheck.IsConsistentAsync(server);
 
@@ -58,6 +65,7 @@ public sealed class UpgradeTests
         await server.StartAgainAsync();
         await CheckBlobsAsync(server);
         await CheckQueueAndTableAsync(server);
+        await CheckStoresAsync(server);
         var (exitCode, output) = await server.VerifyAsync();
         Assert.True(exitCode == 0, output);
         await server.StopAsync();
@@ -112,6 +120,30 @@ public sealed class UpgradeTests
         var rows = await tables.GetTableClient("mixedcase").QueryAsync<TableEntity>().ToListAsync();
         Assert.Equal(["P/2", "p/1", "p/é", "q'/"], rows.Select(row => row.GetString("Value")));
         Assert.All(rows, row => Assert.Equal(long.MaxValue, row.GetInt64("Long")));
+    }
+
+    /// <summary>The first versions had neither.</summary>
+    private static async Task CheckShareAndLakeAsync(EmulatorProcess server)
+    {
+        var share = new ShareClient(server.ConnectionString, "old-share", ClientDefaults.Apply(new ShareClientOptions()));
+        using var file = new StreamReader((await share.GetDirectoryClient("docs").GetFileClient("NOTE.txt").DownloadAsync()).Value.Content);
+        Assert.Equal("from file", await file.ReadToEndAsync());
+        var lake = new DataLakeServiceClient(server.ConnectionString, ClientDefaults.Apply(new DataLakeClientOptions())).GetFileSystemClient("old-lake");
+        Assert.Equal(["data", "data/part.csv", "empty"], (await lake.GetPathsAsync(new DataLakeGetPathsOptions { Recursive = true }).ToListAsync()).Select(path => path.Name));
+    }
+
+    /// <summary>What there was belongs to the main store, and others can be added.</summary>
+    private static async Task CheckStoresAsync(EmulatorProcess server)
+    {
+        using var admin = await Browser.SignedInAsync(server);
+        await admin.DoAsync(HttpMethod.Post, "stores", new { name = "secondstore" });
+        var second = new BlobServiceClient(server.ConnectionStringFor("secondstore", "secondstore", TestAccount.Key), ClientDefaults.Apply(new BlobClientOptions()));
+        Assert.Empty(await second.GetBlobContainersAsync().ToListAsync());
+        Assert.Empty((await second.GetPropertiesAsync()).Value.Cors);
+        await second.CreateBlobContainerAsync("old");
+        await second.GetBlobContainerClient("old").GetBlobClient("blocks").UploadAsync(new BinaryData("of the second"));
+        var app = new BlobServiceClient(await admin.AddAppAsync(server, "app", "Reader", "old"), ClientDefaults.Apply(new BlobClientOptions()));
+        Assert.Equal("block a,block b", await ReadAsync(app.GetBlobContainerClient("old").GetBlobClient("blocks")));
     }
 
     private static async Task ChangeAsync(EmulatorProcess server)

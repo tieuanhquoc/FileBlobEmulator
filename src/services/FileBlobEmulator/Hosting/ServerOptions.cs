@@ -23,11 +23,14 @@ public sealed class ConfigurationException(string message) : Exception(message);
 /// <param name="BlobVersioning">Replaced and deleted blobs are kept as older versions.</param>
 /// <param name="ContainerRetentionDays">Days during which a deleted container can be restored, 0 to delete at once.</param>
 /// <param name="Gateway">One port for all of the above under a domain name, null when there is none.</param>
-/// <param name="AcceptsEntraTokens">Entra ID tokens open the account, although their signature is not checked.</param>
+/// <param name="EntraTokens">
+/// Entra ID tokens open everything, although their signature is not checked. Null when the settings do not say, see
+/// <see cref="RequestAuthenticator"/>.
+/// </param>
 /// <param name="UiMigration">The web page can copy data from other storage services, for which the server connects to them.</param>
 public sealed record ServerOptions(
     StorageAccount Account, StorageOptions Storage, IPAddress ListenAddress, IReadOnlyDictionary<int, ServiceKind> Ports, int? UiPort,
-    int? WebPort, Gateway? Gateway, X509Certificate2? Certificate, bool BlobVersioning, int ContainerRetentionDays, bool AcceptsEntraTokens,
+    int? WebPort, Gateway? Gateway, X509Certificate2? Certificate, bool BlobVersioning, int ContainerRetentionDays, bool? EntraTokens,
     bool UiMigration)
 {
     // Ports of the emulator connection string that Azure tools use by default.
@@ -54,21 +57,19 @@ public sealed record ServerOptions(
         var uiPort = ReadOptionalPort("UI_PORT", DefaultUiPort, ports.Keys);
         var webPort = ReadOptionalPort("WEB_PORT", DefaultWebPort, uiPort is { } used ? [.. ports.Keys, used] : ports.Keys);
         var account = Value("BLOB_ACCOUNT_NAME") ?? throw Missing("BLOB_ACCOUNT_NAME");
-        var gateway = ReadGateway(account, [.. ports.Keys, .. new[] { uiPort, webPort }.OfType<int>()]);
+        var gateway = ReadGateway([.. ports.Keys, .. new[] { uiPort, webPort }.OfType<int>()]);
 
         var address = Value("LISTEN_ADDRESS") ?? "127.0.0.1";
         return new ServerOptions(
             new StorageAccount(account, keys),
             ReadStorage(),
             IPAddress.TryParse(address, out var parsed) ? parsed : throw new ConfigurationException($"LISTEN_ADDRESS '{address}' is not an IP address."),
-            ports, uiPort, webPort, gateway, LoadCertificate(), ReadSwitch("BLOB_VERSIONING", false), ReadContainerRetention(),
-            // Behind a domain name, a token that anyone can make up would open the whole account.
-            ReadSwitch("ENTRA_TOKENS", gateway is null),
-            uiPort is not null && ReadSwitch("UI_MIGRATION", true));
+            ports, uiPort, webPort, gateway, LoadCertificate(), ReadSwitch("BLOB_VERSIONING") ?? false, ReadContainerRetention(),
+            ReadSwitch("ENTRA_TOKENS"), uiPort is not null && (ReadSwitch("UI_MIGRATION") ?? true));
     }
 
     /// <summary>What a request is addressed to, or null when it came to the gateway under a name that it does not know.</summary>
-    public Site? FindSite(HttpContext http)
+    public Site? FindSite(HttpContext http, AccountDirectory accounts)
     {
         var port = http.Connection.LocalPort;
         if (port == UiPort)
@@ -77,7 +78,7 @@ public sealed record ServerOptions(
             return new Site(SiteKind.Website);
         if (port != Gateway?.Port)
             return new Site(SiteKind.Storage, Ports[port]);
-        return Gateway.Find(http.Request) switch
+        return Gateway.Find(http.Request, accounts) switch
         {
             // What is turned off is not available here either.
             { Kind: SiteKind.Page } when UiPort is null => null,
@@ -86,15 +87,15 @@ public sealed record ServerOptions(
         };
     }
 
-    // Ports are turned off with "off", so that has to work here as well.
-    private static bool ReadSwitch(string name, bool fallback) => Value(name) is not { } text ? fallback : text.ToLowerInvariant() switch
+    // Ports are turned off with "off", so that has to work here as well. Null when the variable is not set.
+    private static bool? ReadSwitch(string name) => Value(name) is not { } text ? null : text.ToLowerInvariant() switch
     {
         "true" or "on" => true,
         "false" or "off" => false,
         _ => throw new ConfigurationException($"{name} '{text}' is neither true nor false.")
     };
 
-    private static Gateway? ReadGateway(string account, IReadOnlyCollection<int> taken)
+    private static Gateway? ReadGateway(IReadOnlyCollection<int> taken)
     {
         if (Value("GATEWAY_URL") is not { } text)
         {
@@ -121,7 +122,7 @@ public sealed record ServerOptions(
         var port = ParsePort(name, Value(name) ?? DefaultGatewayPort);
         return taken.Contains(port)
             ? throw new ConfigurationException($"Port {port} of {name} is already used for something else. Set {name} to another port.")
-            : new Gateway(port, address, account, goesByPath);
+            : new Gateway(port, address, goesByPath);
     }
 
     private static int ReadContainerRetention()
@@ -187,7 +188,7 @@ public sealed record ServerOptions(
         if (endpoint is null && region is null)
             throw new ConfigurationException("S3_REGION is required for AWS. Set S3_ENDPOINT for another service.");
         // Most compatible services run under one host name, AWS wants the bucket in it.
-        var pathStyle = ReadSwitch("S3_PATH_STYLE", endpoint is not null);
+        var pathStyle = ReadSwitch("S3_PATH_STYLE") ?? endpoint is not null;
         var prefix = (Value("S3_PREFIX") ?? "").Trim('/');
         // A key has 1024 bytes, and names of containers and blobs need the rest.
         if (Encoding.UTF8.GetByteCount(prefix) > 500)

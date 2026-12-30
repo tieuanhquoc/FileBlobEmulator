@@ -6,12 +6,14 @@ using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Queue;
 
-internal sealed record QueueRow(long Id, string Name, Dictionary<string, string> Metadata, List<AccessPolicy> Policies)
+internal sealed record QueueRow(long Id, ResourceKey Key, Dictionary<string, string> Metadata, List<AccessPolicy> Policies)
 {
     public const string Columns = "id, name, metadata, acl";
 
+    public string Name => Key.Name;
+
     public static QueueRow Map(DbDataReader row) =>
-        new(row.GetInt64(0), KeyCodec.Read(row, 1), Json.Map(row.GetString(2)), AccessPolicies.Load(row.GetString(3)));
+        new(row.GetInt64(0), ResourceKey.Load(KeyCodec.Read(row, 1)), Json.Map(row.GetString(2)), AccessPolicies.Load(row.GetString(3)));
 }
 
 internal sealed record MessageRow(
@@ -26,21 +28,31 @@ internal sealed record MessageRow(
 /// <summary>SQL for queues and messages.</summary>
 internal static class QueueRepository
 {
-    public static QueueRow? FindQueue(this Db db, string name) =>
-        db.First($"SELECT {QueueRow.Columns} FROM queues WHERE name = ?1", QueueRow.Map, db.Key(name));
+    public static QueueRow? FindQueue(this Db db, ResourceKey key) =>
+        db.First($"SELECT {QueueRow.Columns} FROM queues WHERE name = ?1", QueueRow.Map, db.Key(key.Stored));
 
-    public static QueueRow GetQueue(this Db db, string? name) => db.FindQueue(name ?? "") ??
+    public static QueueRow GetQueue(this Db db, ResourceKey key) => db.FindQueue(key) ??
         throw new StorageException(404, "QueueNotFound", "The specified queue does not exist.");
 
-    /// <summary>Queues after a name in listing order, at most <paramref name="count"/>.</summary>
-    public static List<QueueRow> QueuesAfter(this Db db, string prefix, string marker, int count) =>
+    /// <summary>Queues of a store after a name in listing order, at most <paramref name="count"/>.</summary>
+    /// <param name="db">Any connection.</param>
+    /// <param name="store">The store.</param>
+    /// <param name="prefix">What the names start with.</param>
+    /// <param name="marker">The last name of the page before.</param>
+    /// <param name="count">Most rows to return.</param>
+    /// <param name="isVisible">Whether the caller may see a queue of this name. The others do not count.</param>
+    public static List<QueueRow> QueuesAfter(this Db db, StoreScope store, string prefix, string marker, int count, Func<string, bool> isVisible) =>
         KeyOrder.Pages<QueueRow>((last, size) => db.Query(
                 $"SELECT {QueueRow.Columns} FROM queues WHERE name >= ?1 AND name > ?2 ORDER BY name LIMIT ?3",
-                QueueRow.Map, db.Key(prefix), db.Key(last?.Name ?? marker), (long)size), Math.Min(count, KeyOrder.PageSize))
-            .TakeWhile(row => row.Name.StartsWith(prefix, StringComparison.Ordinal)).Take(count).ToList();
+                QueueRow.Map, db.Key(store.Prefix + prefix), db.Key(last?.Key.Stored ?? store.Prefix + marker), (long)size), Math.Min(count, KeyOrder.PageSize))
+            .TakeWhile(row => row.Key.Stored.StartsWith(store.Prefix + prefix, StringComparison.Ordinal))
+            .Where(row => row.Key.Store == store && isVisible(row.Name)).Take(count).ToList();
 
-    public static void InsertQueue(this WriteDb db, string name, Dictionary<string, string> metadata) =>
-        db.Execute("INSERT INTO queues(name, metadata, acl) VALUES(?1, ?2, ?3)", db.Key(name), Json.Save(metadata), AccessPolicies.Empty);
+    public static void InsertQueue(this WriteDb db, ResourceKey key, Dictionary<string, string> metadata)
+    {
+        db.RequireStore(key.Store);
+        db.Execute("INSERT INTO queues(name, metadata, acl) VALUES(?1, ?2, ?3)", db.Key(key.Stored), Json.Save(metadata), AccessPolicies.Empty);
+    }
 
     public static void SaveQueue(this WriteDb db, QueueRow row) => db.Execute(
         "UPDATE queues SET metadata = ?2, acl = ?3 WHERE id = ?1", row.Id, Json.Save(row.Metadata), AccessPolicies.Save(row.Policies));

@@ -42,7 +42,7 @@ public sealed partial class TableProtocol
         var bounds = new KeyRange(null, null, filter.EndPartition, filter.EndRow);
         var (table, found) = await storage.Database.ReadAsync(db =>
         {
-            var row = db.GetTable(tableName);
+            var row = db.GetTable(request.Store.Resource(tableName));
             var rows = db.EntitiesFrom(row.Id, start, startRow, Math.Min(limit + 1, KeyOrder.PageSize))
                 .TakeWhile(entity => !bounds.IsPast(entity.PartitionKey, entity.RowKey) &&
                                      grant.Range?.IsPast(entity.PartitionKey, entity.RowKey) != true)
@@ -78,7 +78,7 @@ public sealed partial class TableProtocol
         var select = request.Query("$select")?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var (table, entity) = await storage.Database.ReadAsync(db =>
         {
-            var row = db.GetTable(target.Table);
+            var row = db.GetTable(request.Store.Resource(target.Table));
             return (row, db.GetEntity(row.Id, target.PartitionKey!, target.RowKey!));
         });
         await WriteEntityAsync(request, 200, table.Name, entity, select);
@@ -178,7 +178,7 @@ public sealed partial class TableProtocol
     private EntityRow? Apply(WriteDb db, EntityChange change, Grant grant)
     {
         CheckRange(grant, change.PartitionKey, change.RowKey);
-        var table = db.GetTable(change.Table);
+        var table = db.GetTable(change.Request.Store.Resource(change.Table));
         var existing = db.FindEntity(table.Id, change.PartitionKey, change.RowKey);
         if (change.Kind == ChangeKind.Insert && existing is not null)
             throw new StorageException(409, "EntityAlreadyExists", "The specified entity already exists.");

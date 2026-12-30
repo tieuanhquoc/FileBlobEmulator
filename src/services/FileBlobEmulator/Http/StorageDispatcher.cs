@@ -1,6 +1,7 @@
 using System.Xml.Linq;
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Hosting;
+using FileBlobEmulator.Storage.Metadata;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace FileBlobEmulator.Http;
@@ -23,7 +24,7 @@ public interface IStorageProtocol
     /// <summary>Selects the operation. Throws when the request matches none, so nothing runs by accident.</summary>
     OperationRoute Resolve(StorageRequest request);
 
-    Task<ResourceAccess?> LoadAccessAsync(string resource);
+    Task<ResourceAccess?> LoadAccessAsync(ResourceKey resource);
 
     Task WriteErrorAsync(HttpContext http, StorageException failure, string requestId);
 }
@@ -32,7 +33,7 @@ public interface IStorageProtocol
 public sealed class StorageDispatcher(
     IEnumerable<IStorageProtocol> protocols,
     RequestAuthenticator authenticator,
-    StorageAccount account,
+    Accounts accounts,
     ServiceProperties properties,
     Hosting.ServerOptions options,
     ILogger<StorageDispatcher> logger)
@@ -43,27 +44,33 @@ public sealed class StorageDispatcher(
 
     /// <param name="http">The request to answer.</param>
     /// <param name="kind">The service it is for.</param>
-    /// <param name="outer">Access that was proven in another way than by this request, such as a session of the UI.</param>
+    /// <param name="outer">
+    /// Tells the access that was proven in another way than by this request, such as a session of the UI. Asked again after
+    /// a body has arrived, and throws when the access has ended.
+    /// </param>
     /// <param name="mount">Where the service starts, in a gateway that goes by the path.</param>
-    public async Task HandleAsync(HttpContext http, ServiceKind kind, Grant? outer = null, Mount? mount = null)
+    public async Task HandleAsync(HttpContext http, ServiceKind kind, Func<Grant>? outer = null, Mount? mount = null)
     {
         var protocol = _protocols[kind];
         var requestId = Guid.NewGuid().ToString();
         try
         {
-            var request = StorageRequest.Parse(http, kind, account.Name, mount);
+            var directory = accounts.Current;
+            var request = StorageRequest.Parse(http, kind, directory, mount);
             requestId = request.RequestId;
             AddCommonHeaders(request);
+            authenticator.FindStoreOfToken(request);
+            var rules = await properties.GetAsync(request.Store, kind);
             if (HttpMethods.IsOptions(request.Method))
             {
-                Cors.AnswerPreflight(request, await properties.GetAsync(kind));
+                Cors.AnswerPreflight(request, rules);
                 return;
             }
 
-            Cors.AddHeaders(request, await properties.GetAsync(kind));
-            Hosting.PathRouting.CheckClient(request);
+            Cors.AddHeaders(request, rules);
+            Hosting.PathRouting.CheckClient(request, directory);
             var route = protocol.Resolve(request);
-            var grant = await authenticator.AuthorizeAsync(request, route.Operation, protocol.LoadAccessAsync, outer);
+            var grant = await AuthorizeAsync(request, route.Operation, protocol, outer);
             KnownHeaders.Check(request, route);
             await route.Handler(request, grant);
         }
@@ -105,6 +112,20 @@ public sealed class StorageDispatcher(
         }
     }
 
+    private async Task<Grant> AuthorizeAsync(StorageRequest request, Operation operation, IStorageProtocol protocol, Func<Grant>? outer)
+    {
+        var creation = accounts.Current.CreationOf(request.Store);
+        var grant = await authenticator.AuthorizeAsync(request, operation, protocol.LoadAccessAsync, outer?.Invoke());
+        RecheckedBody.Attach(request.Http, async () =>
+        {
+            // Another store of the same name is not the one that this request was sent to.
+            if (accounts.Current.CreationOf(request.Store) != creation)
+                throw new StorageException(404, "ResourceNotFound", "The storage account was deleted.");
+            grant.Renew(await authenticator.AuthorizeAsync(request, operation, protocol.LoadAccessAsync, outer?.Invoke()));
+        });
+        return grant;
+    }
+
     /// <summary>Checks a copy source on this server as if the client had read it itself.</summary>
     /// <param name="request">The request that copies.</param>
     /// <param name="grant">What it is allowed to do.</param>
@@ -144,7 +165,9 @@ public sealed class StorageDispatcher(
         http.Request.Host = host;
         if (request.Header("x-ms-copy-source-authorization") is { } authorization)
             http.Request.Headers.Authorization = authorization;
-        var source = StorageRequest.Parse(http, kind, account.Name, mount);
+        // Without credentials of its own it is read with those of the request, which are good for the same store.
+        var source = StorageRequest.Parse(http, kind, accounts.Current, mount, request.Store);
+        authenticator.FindStoreOfToken(source);
         // It names something to read or move, not an operation on it. Those have permissions and checks of their own.
         if (source.HasQuery("comp") || source.HasQuery("restype"))
             throw StorageException.InvalidHeader("x-ms-copy-source", url);
@@ -164,8 +187,8 @@ public sealed class StorageDispatcher(
         var defaultPort = uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ? 443 : 80;
         var samePort = uri.Port == (host.Port ?? defaultPort);
         // In the gateway every service has a name of its own, and all of them the same port.
-        if (samePort && options.Gateway is { } gateway && gateway.Find(host.Host) is { Kind: SiteKind.Storage } &&
-            gateway.Find(uri.Host) is { Kind: SiteKind.Storage } site)
+        if (samePort && options.Gateway is { } gateway && gateway.Find(host.Host, accounts.Current) is { Kind: SiteKind.Storage } &&
+            gateway.Find(uri.Host, accounts.Current) is { Kind: SiteKind.Storage } site)
             return (site.Service, new HostString(uri.Authority), null);
         // localhost, 127.0.0.1 and [::1] name the same server, and clients mix them.
         var sameHost = uri.Host.Equals(host.Host, StringComparison.OrdinalIgnoreCase) ||
@@ -177,7 +200,7 @@ public sealed class StorageDispatcher(
             if (!samePort)
                 return null;
             // A client that has only its own service at the root means that one. For all others the root has blobs.
-            var target = Hosting.PathRouting.FindService(uri.PathAndQuery, "", account.Name, mount.Prefix.Length == 0 ? request.Service : ServiceKind.Blob);
+            var target = Hosting.PathRouting.FindService(uri.PathAndQuery, "", accounts.Current,mount.Prefix.Length == 0 ? request.Service : ServiceKind.Blob);
             return (target.Service, host, target.Mount);
         }
 

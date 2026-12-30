@@ -18,7 +18,7 @@ public sealed partial class ShareProtocol(StorageEngine storage, ServiceProperti
 
     public ServiceKind Kind => ServiceKind.File;
 
-    public async Task<ResourceAccess?> LoadAccessAsync(string resource) =>
+    public async Task<ResourceAccess?> LoadAccessAsync(ResourceKey resource) =>
         await storage.Database.ReadAsync(db => db.FindShare(resource)) is { } share ? new ResourceAccess(null, share.Policies) : null;
 
     public Task WriteErrorAsync(HttpContext http, StorageException failure, string requestId) =>
@@ -107,7 +107,7 @@ public sealed partial class ShareProtocol(StorageEngine storage, ServiceProperti
     /// <summary>The share a request changes. Snapshots never change.</summary>
     private static ShareRow ShareForWrite(Db db, StorageRequest request) => request.HasQuery(SnapshotParameter)
         ? throw new StorageException(400, "InvalidQueryParameterValue", "A share snapshot is read-only.")
-        : db.GetShare(request.Resource);
+        : db.GetShare(request.Key);
 
     private static ItemRow GetRoot(Db db, ShareRow share) => db.FindItem(share.Id, ItemRow.RootId) ??
         throw new InvalidOperationException($"Share '{share.Name}' has no root directory.");
@@ -137,7 +137,7 @@ public sealed partial class ShareProtocol(StorageEngine storage, ServiceProperti
     /// <summary>Finds a file or directory for a read, also in a snapshot.</summary>
     private static ItemRow FindForRead(Db db, StorageRequest request, bool isDirectory)
     {
-        var item = GetItem(db, db.GetShare(request.Resource, request.MomentQuery(SnapshotParameter)), PathOf(request), isDirectory);
+        var item = GetItem(db, db.GetShare(request.Key,request.MomentQuery(SnapshotParameter)), PathOf(request), isDirectory);
         Lease.CheckRead(item.Lease, request.Header("x-ms-lease-id"), "File", request.Now);
         Conditions.FromRequest(request).CheckRead(item.ETag, item.LastModified, _ => false);
         return item;

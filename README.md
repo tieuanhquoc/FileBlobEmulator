@@ -136,8 +136,9 @@ File shares, another account and the SDK for Go need the addresses of the table 
 
 Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gateway, and sign in with the account key or a connection string. The page shows and changes containers, file shares, queues and tables. Files and folders can be uploaded, downloaded, previewed, renamed and moved, blobs also to another container. It edits metadata and tags of blobs, takes snapshots, makes SAS links, and shows messages and entities with their types. It can also [copy another storage service](#migrate-from-azure-azurite-or-s3) to this one.
 
-- The key is checked by the server and is not kept in the browser. Signing in ends when the server restarts, or after 12 hours without use.
-- The page has the rights of the account key. Publish the port only where you would also give out the key, and use HTTPS when others can listen.
+- People can sign in with a name and a password instead, and then only see and do what [their role](#stores-users-and-permissions) allows.
+- The key and the password are checked by the server and are not kept in the browser. Signing in ends when the server restarts, or after 12 hours without use.
+- Whoever has the account key can do everything here. Use HTTPS when others can listen.
 - A proxy in front of it has to pass on the `Host` header unchanged. Otherwise the server takes the requests for those of a foreign page and refuses them. See [One Domain](#one-domain-for-everything).
 - Without a gateway, when Docker publishes the services under other ports, enter those on the *Connection* page. SAS links and copied addresses use them then.
 
@@ -148,15 +149,71 @@ Open <http://storage.localhost:10006>, or <http://localhost:10003> without a gat
 
 </details>
 
+## Stores, Users and Permissions
+
+The account key opens everything. For more than one person, project or app, a server admin can add these in the web page under *Administration*:
+
+- **Stores** keep data apart, like several storage accounts in Azure. Two stores can both have a container `invoices`. The store of `BLOB_ACCOUNT_NAME` is the main one and is always there.
+- **Users** sign in to the web page with a name and a password. An admin chooses the first password, and the user has to change it.
+- **Apps** have no password and only use keys.
+- **Keys** go into connection strings. Each one opens one store, with the rights of its user or app, and can be deleted without affecting the others. Users can also make keys for their own apps. A key is shown only once.
+
+A role is given for a whole store, or for one container, file share, queue or table, or for all names that begin the same, such as `project-a-*`:
+
+| Role | Can |
+|------|-----|
+| Reader | List and read |
+| Writer | Also add, change, rename and delete what is inside: files, folders, messages, entities |
+| Manager | Also create and delete containers, file shares, queues and tables with these names, and change their public access, access policies, metadata and legal holds |
+| Server admin | Everything in every store, stores and users, choosing buckets and *Migrate* |
+
+Without a role there is no access. Lists only show what somebody can reach. When a role is changed, a key deleted, or a user turned off, that counts at once, also for people who are signed in, for uploads that are still on their way, and for SAS links that were made with it.
+
+A new password ends the other sessions of that user. It does not end keys and SAS links. To end those too, delete the keys and remove the role, or turn the user off.
+
+### Connecting an App
+
+The name of the key takes the place of the account name, and the addresses name the store. This is the key `appweb` for the store `project2`:
+
+```
+DefaultEndpointsProtocol=http;AccountName=appweb;AccountKey=<key>;BlobEndpoint=http://127.0.0.1:10000/project2;QueueEndpoint=http://127.0.0.1:10001/project2;TableEndpoint=http://127.0.0.1:10002/project2;FileEndpoint=http://127.0.0.1:10004/project2;
+```
+
+The web page shows the complete string when it makes the key. With a [gateway](#one-domain-for-everything) it depends on the routing:
+
+- **By host name:** the store is part of the name, such as `project2.blob.core.storage.example.com`. `EndpointSuffix` only works when the key has the name of the store, so use the string with all addresses.
+- **By path:** every store has the same addresses, and the name of the key says which store is meant. For file shares it is `appweb-file`, as in the [table above](#with-a-single-name).
+
+`AccountName=<store>` with the account key of the settings opens any store too.
+
+### Limits
+
+- Roles are for whole containers, not for folders in them.
+- With `GATEWAY_ROUTING=path`, a container with public access can be read without a key only in the main store, because the address does not name the store.
+- The [static website](#static-website) belongs to the main store.
+- Settings of a service, such as CORS and soft delete, belong to a store and need the role Manager for all of it.
+- Names of stores and keys have 3 to 24 lower-case letters and digits and start with a letter.
+- A store can be deleted only when it is empty. To move data between stores, use *Migrate* with this server as the source.
+- After several wrong passwords, the next try with that name has to wait, up to a minute. So somebody who knows a name can keep its owner from signing in. The server cannot tell the two apart, because behind a proxy everybody has the same address. Do not leave the web page open to the internet.
+- There is no log of who did what, no quota and no sign-in through another service.
+
+### Changing the Account Key
+
+Keys of apps are stored encrypted with the account key, because the server needs them to check signatures. Passwords are stored as a hash.
+
+To change the account key, set the new one as `BLOB_ACCOUNT_KEY` and the old one as `BLOB_ACCOUNT_KEY2`, and restart. From then on, the keys are encrypted with the new one, and `BLOB_ACCOUNT_KEY2` can go once no client uses the old key. SAS links that users made on the web page stop working then.
+
+When the old key is lost, the data and the passwords stay usable, but the keys of apps have to be made again.
+
 ## Settings
 
 All settings are environment variables.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `BLOB_ACCOUNT_NAME` | Storage account name | required |
-| `BLOB_ACCOUNT_KEY` | Base64-encoded account key | required |
-| `BLOB_ACCOUNT_KEY2` | Second key that is accepted too, for changing keys without an interruption | none |
+| `BLOB_ACCOUNT_NAME` | Name of the main store, which is what Azure calls a storage account | required |
+| `BLOB_ACCOUNT_KEY` | Base64-encoded account key. It opens [every store](#stores-users-and-permissions) with full access | required |
+| `BLOB_ACCOUNT_KEY2` | Second key that is accepted too, for [changing the key](#changing-the-account-key) without an interruption | none |
 | `BLOB_ROOT` | Data directory | `blob-data` (image: `/app/blob-data`) |
 | `BLOB_PORTS` | Ports of the blob service, comma-separated | `10000` (image: `10000,8080`) |
 | `QUEUE_PORTS` | Ports of the queue service | `10001` |
@@ -168,7 +225,7 @@ All settings are environment variables.
 | `GATEWAY_URL` | Address under which one port serves everything, see [One Domain](#one-domain-for-everything) | none, the gateway is off |
 | `GATEWAY_PORT` | Port of the gateway, needs `GATEWAY_URL` | `10006` |
 | `GATEWAY_ROUTING` | `host` tells the services apart by the host name, `path` by the path, so that [a single name](#with-a-single-name) is enough | `host` |
-| `ENTRA_TOKENS` | `false` refuses Entra ID tokens on all ports | `true`, with `GATEWAY_URL` `false` |
+| `ENTRA_TOKENS` | `false` refuses Entra ID tokens on all ports, `true` accepts them | `true`. With `GATEWAY_URL`, users, apps or a second store `false` |
 | `BLOB_VERSIONING` | `true` keeps the old version of every blob that is changed or deleted | `false` |
 | `CONTAINER_RETENTION_DAYS` | Days during which a deleted container can be restored, up to 365 | `0` |
 | `LISTEN_ADDRESS` | IP address to listen on | `127.0.0.1` (image: `0.0.0.0`) |
@@ -268,7 +325,7 @@ The *Connection* page shows all of them. When one of the SDKs [below](#what-is-s
 - **HTTP/2:** turn it off in the proxy. With it, browsers send header names in lower case, and metadata that is saved in the web page loses its capitals. With Caddy the capitals change either way, see below.
 - **Account key:** the key from the quick start is public. Use one of your own, for example from `openssl rand -base64 64`.
 - **Size:** the proxy must not limit or buffer uploads. Clients send up to several hundred MB in one request.
-- **Entra ID tokens** are refused on all ports once there is a gateway, because their signature is not checked and anyone could make one up. Only set `ENTRA_TOKENS=true` in a network where you trust everyone.
+- **Entra ID tokens** are refused on all ports once there is a gateway or a user, because their signature is not checked and anyone could make one up. Only set `ENTRA_TOKENS=true` in a network where you trust everyone.
 - The other ports stay open. Do not publish them when only the gateway should be reachable.
 
 For Caddy with a single name:
@@ -319,7 +376,7 @@ The [quick start](#quick-start) uses the same on one computer, without a proxy. 
 |------------|-------|
 | Connection string or account key | Signature is checked (SharedKey and SharedKeyLite) |
 | Account SAS, service SAS, user delegation SAS | Signature, permissions, times and protocol are checked. The IP range `sip` is not |
-| Entra ID token | Needs HTTPS, and `ENTRA_TOKENS=true` when there is a gateway. Only lifetime, issuer and audience are checked, **not the signature**, so any token of that form gets full access |
+| Entra ID token | Needs HTTPS, and `ENTRA_TOKENS=true` when there is a gateway. Only lifetime, issuer and audience are checked, **not the signature**, so any token of that form gets full access. That is why they are also refused by default as soon as there is a user, an app or a second store |
 | No credentials | Refused, except for reading containers with public access |
 
 Tried on 2026-12-25 against the Docker image with content on disk and SQLite, using [tests/clients](tests/clients):
@@ -353,7 +410,7 @@ All of this is off until you turn it on, and the server enforces it: a protected
 
 ## Static Website
 
-Files in the container `$web` are served to everyone on port 10005, or at `<account>.web.core.<domain>` of a [gateway with a name per service](#with-a-name-per-service), with an index document and an error page:
+Files in the container `$web` of the main store are served to everyone on port 10005, or at `<account>.web.core.<domain>` of a [gateway with a name per service](#with-a-name-per-service), with an index document and an error page:
 
 ```bash
 az storage blob service-properties update --static-website true --index-document index.html --404-document 404.html
@@ -502,6 +559,7 @@ From source, it is `dotnet run --project src/services/FileBlobEmulator -- backup
 - A backup shows the store at one moment. When blobs are replaced all the time, it reads the metadata again until it has all content that belongs together, and gives up after 10 attempts.
 - Every directory belongs to one store. A restored store is a new one and needs a new directory.
 - The target of a restore can also be another empty directory, database or prefix of S3. A restore that is interrupted leaves the store empty, so run it again. In S3, content it had already uploaded stays behind, and `verify` lists it.
+- Users, roles and the keys of apps are part of a backup. The keys only work after a restore when the server has the same account key as before, or has it as [`BLOB_ACCOUNT_KEY2`](#changing-the-account-key).
 - In S3, a restored store has everything in its `S3_BUCKET`, with [readable names](#how-objects-are-named). Which container used which bucket is not part of a backup, so choose the buckets again.
 - Soft-deleted data whose time is over by then is removed when the restored server starts.
 - When `check-backup` names damaged content, delete the file with that name in `chunks/` of the backup and run `backup` again, which copies it anew as long as the store still has it. `backup` itself only compares lengths.
@@ -512,6 +570,8 @@ From source, it is `dotnet run --project src/services/FileBlobEmulator -- backup
 The first start of a version with file shares and Data Lake adds tables and columns to the database. **Earlier versions cannot open the store after that**, so back it up first. Versions without the command `backup` need a copy of the whole [data directory](#data-directory), or of the database and the bucket, while the server is stopped.
 
 The version with [readable names in S3](#how-objects-are-named) changes the database once more, also for stores on disk. Objects that exist already keep their names under `chunks/` and stay readable. To give them the new names, make a [backup](#backup-and-restore) and restore it into an empty store. With millions of objects in S3, the first start can take minutes, and the ports open only after it. An interrupted upgrade starts over at the next start.
+
+The version with [stores, users and permissions](#stores-users-and-permissions) changes the database again, with every kind of storage. Nothing is moved, and existing connection strings, SAS links and names stay the same. As before, earlier versions cannot open the store after that, so make a backup first, **with the version that you use now**. The new one only makes backups of stores that it has upgraded, but it can restore a backup of the version before. A database that also has tables of another program with the names `stores`, `users`, `access_keys` or `permissions` is refused, and the version before can still open it.
 
 Options that earlier versions ignored are refused now, for example an encryption scope. A client that sends one gets the error `UnsupportedHeader` with the name of the option.
 
@@ -542,7 +602,7 @@ The migration tool copies a storage account or S3 buckets to a running FileBlobE
 - The keys of the source stay in the memory of the page and of the running copy. They are not stored, so the page asks for them again after it was reloaded.
 - One copy runs at a time. It ends when the server stops. Start it again then, and only the rest is copied.
 - What was copied is remembered in `BLOB_ROOT/migrations`, without keys. Keep it until your applications have switched, in a container on a volume. Without it, the next run reads and compares everything, and what has changed in the source since then is reported as different instead of copied.
-- **The server connects to the address that is typed there.** So whoever has the account key can make it reach other machines of its network. Addresses where clouds hand out credentials, such as `169.254.169.254`, are refused. Set `UI_MIGRATION=off` when you do not need it, above all when the page can be reached from the internet.
+- **The server connects to the address that is typed there.** So whoever has the account key, and every server admin, can make it reach other machines of its network. Addresses where clouds hand out credentials, such as `169.254.169.254`, are refused. Set `UI_MIGRATION=off` when you do not need it, above all when the page can be reached from the internet.
 - **Addresses:** in a container, `localhost` is the container itself. Use the IP address of the computer. The Azure SDK loses the account in an address such as `http://azurite:20000/<account>`, so without an IP address the port has to be one from 10000 to 10004.
 - For large blobs, there has to be free space for temporary files in the container.
 

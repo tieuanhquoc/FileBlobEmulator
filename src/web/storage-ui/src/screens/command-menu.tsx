@@ -6,7 +6,9 @@ import { useLocation } from "wouter";
 import type { Page } from "@/api/blobs";
 import { Modal, ModalOverlay } from "@/components/application/modals/modal";
 import type { ResourceKind } from "@/lib/names";
-import { type Resource, resourceKey, resourceKinds, resourceTypes } from "@/lib/resources";
+import { type Resource, resourceKey, resourceTypes } from "@/lib/resources";
+import { canCreateIn } from "@/lib/rights";
+import { useSession } from "@/lib/session-context";
 import { setTheme, useTheme } from "@/lib/theme";
 
 interface Command {
@@ -17,20 +19,31 @@ interface Command {
     run: () => void;
 }
 
-export function CommandMenu({ onClose, onNew }: { onClose: () => void; onNew: (kind: ResourceKind) => void }) {
+interface CommandMenuProps {
+    /** What the person can see at all. */
+    kinds: ResourceKind[];
+    onClose: () => void;
+    onNew: (kind: ResourceKind) => void;
+}
+
+export function CommandMenu({ kinds, onClose, onNew }: CommandMenuProps) {
+    const session = useSession();
     const client = useQueryClient();
     const [, navigate] = useLocation();
     const { contains } = useFilter({ sensitivity: "base" });
     const theme = useTheme();
 
     // The sidebar has loaded these lists already.
-    const commands = resourceKinds.flatMap((kind): Command[] => {
+    const commands = kinds.flatMap((kind): Command[] => {
         const { one, icon } = resourceTypes[kind];
         const pages = client.getQueryData<{ pages: Page<Resource>[] }>(resourceKey(kind, ""))?.pages ?? [];
         const names = pages.flatMap((page) => page.items.map((item) => item.name));
         return names.map((name) => ({ id: `${kind}/${name}`, text: name, hint: one, icon, run: () => navigate(`/${kind}/${name}`) }));
     });
-    for (const kind of resourceKinds) commands.push({ id: `new ${kind}`, text: `New ${resourceTypes[kind].one}`, hint: "action", icon: Plus, run: () => onNew(kind) });
+    for (const kind of kinds) {
+        const { one, service } = resourceTypes[kind];
+        if (canCreateIn(session, service)) commands.push({ id: `new ${kind}`, text: `New ${one}`, hint: "action", icon: Plus, run: () => onNew(kind) });
+    }
     const other = theme === "dark" ? "light" : "dark";
     commands.push({ id: "theme", text: `Switch to ${other} theme`, hint: "action", icon: other === "dark" ? Moon01 : Sun, run: () => setTheme(other) });
 

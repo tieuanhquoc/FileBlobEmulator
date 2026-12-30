@@ -56,11 +56,16 @@ public sealed class EmulatorProcess : IAsyncDisposable
     /// <summary>More settings for the server. Can be changed while it is stopped.</summary>
     public Dictionary<string, string> Settings { get; } = new(StringComparer.Ordinal);
 
-    public string ConnectionString =>
-        $"DefaultEndpointsProtocol=http;AccountName={TestAccount.Name};AccountKey={TestAccount.Key};BlobEndpoint=http://127.0.0.1:{BlobPort}/{TestAccount.Name};" +
-        $"QueueEndpoint=http://127.0.0.1:{QueuePort}/{TestAccount.Name};TableEndpoint=http://127.0.0.1:{TablePort}/{TestAccount.Name};" +
-        $"FileEndpoint=http://127.0.0.1:{FilePort}/{TestAccount.Name};";
+    public string ConnectionString => ConnectionStringFor(TestAccount.Name, TestAccount.Name, TestAccount.Key);
     public string Output { get { lock (_output) return _output.ToString(); } }
+
+    /// <param name="store">The store in the addresses.</param>
+    /// <param name="name">Name of the key, which is what a client signs with.</param>
+    /// <param name="key">The key.</param>
+    public string ConnectionStringFor(string store, string name, string key) =>
+        $"DefaultEndpointsProtocol=http;AccountName={name};AccountKey={key};BlobEndpoint=http://127.0.0.1:{BlobPort}/{store};" +
+        $"QueueEndpoint=http://127.0.0.1:{QueuePort}/{store};TableEndpoint=http://127.0.0.1:{TablePort}/{store};" +
+        $"FileEndpoint=http://127.0.0.1:{FilePort}/{store};";
 
     public static async Task<EmulatorProcess> StartAsync(bool https = false)
     {

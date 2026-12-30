@@ -5,14 +5,16 @@ import { Router } from "wouter";
 import { App } from "./app";
 import "./index.css";
 import { basePath } from "./lib/base-path";
-import { createQueryClient } from "./lib/query-client";
+import { followOtherWindows } from "./lib/query-client";
+import { sessionClient } from "./lib/session-client";
 import { startTheme } from "./lib/theme";
 
 startTheme();
+followOtherWindows();
 
 createRoot(document.getElementById("root")!).render(
     <StrictMode>
-        <QueryClientProvider client={createQueryClient()}>
+        <QueryClientProvider client={sessionClient}>
             <Router base={basePath()}>
                 <App />
             </Router>

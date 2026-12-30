@@ -9,7 +9,7 @@ import { TextArea } from "@/components/base/textarea/textarea";
 import { decodeMessage } from "@/lib/decode-message";
 import { countOf, formatAge, formatTime } from "@/lib/format";
 import { resourceKey } from "@/lib/resources";
-import { useSession } from "@/lib/session-context";
+import { useRights, useSession } from "@/lib/session-context";
 import { showDone } from "@/lib/toast";
 import { type Column, DataTable, TableSkeleton } from "@/ui/data-table";
 import { DeleteDialog } from "@/ui/delete-dialog";
@@ -122,6 +122,7 @@ function MessagePanel({ message, onClose }: { message: QueueMessage; onClose: ()
 
 export function QueueScreen({ name }: { name: string }) {
     const { account } = useSession();
+    const { canWrite } = useRights("queues", name);
     const client = useQueryClient();
     const [dialog, setDialog] = useState<"add" | "clear">();
     const [openId, setOpenId] = useState<string>();
@@ -139,7 +140,7 @@ export function QueueScreen({ name }: { name: string }) {
         showDone("Queue cleared");
     };
 
-    const addButton = (
+    const addButton = canWrite && (
         <Button size="sm" iconLeading={Plus} onPress={() => setDialog("add")}>
             Add message
         </Button>
@@ -148,9 +149,11 @@ export function QueueScreen({ name }: { name: string }) {
     return (
         <>
             <TopBar crumbs={[{ name: "Queues", href: "/queues" }, { name }]} onRefresh={() => void refresh()} isRefreshing={isRefetching}>
-                <Button size="sm" color="secondary" iconLeading={Trash01} onPress={() => setDialog("clear")} isDisabled={!count}>
-                    Clear queue
-                </Button>
+                {canWrite && (
+                    <Button size="sm" color="secondary" iconLeading={Trash01} onPress={() => setDialog("clear")} isDisabled={!count}>
+                        Clear queue
+                    </Button>
+                )}
                 {addButton}
             </TopBar>
             <Body>

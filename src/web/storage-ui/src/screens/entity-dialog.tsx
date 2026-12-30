@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Plus, Trash01, X } from "@untitledui/icons";
 import { type EdmType, edmTypes, type Entity, examples, isSystemName, isValid } from "@/api/entity";
 import { insertEntity, replaceEntity } from "@/api/tables";
@@ -10,7 +10,7 @@ import { TextAreaBase } from "@/components/base/textarea/textarea";
 import { useSession } from "@/lib/session-context";
 import { showDone } from "@/lib/toast";
 import { FormDialog } from "@/ui/form-dialog";
-import { Section } from "@/ui/properties";
+import { Properties, Section } from "@/ui/properties";
 
 interface Property {
     id: number;
@@ -48,6 +48,26 @@ interface EntityDialogProps {
     onSaved: () => Promise<void>;
     onDelete?: () => void;
     onClose: () => void;
+}
+
+/** For somebody who may only read. */
+export function EntityView({ entity: { partitionKey, rowKey, properties }, onClose }: { entity: Entity; onClose: () => void }) {
+    return (
+        <FormDialog title="Entity" text="Your role can read this table, but not change it." isWide onClose={onClose}>
+            <Properties
+                items={[
+                    ["PartitionKey", partitionKey],
+                    ["RowKey", rowKey],
+                    ...Object.entries(properties).map(([name, { type, text }]): [string, ReactNode] => [
+                        name,
+                        <span key={name} title={type} className="whitespace-pre-wrap">
+                            {text}
+                        </span>,
+                    ]),
+                ]}
+            />
+        </FormDialog>
+    );
 }
 
 let lastId = 0;

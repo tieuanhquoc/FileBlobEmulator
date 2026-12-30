@@ -110,7 +110,7 @@ public sealed partial class BlobProtocol
 
     private static BlobRow OpenForAnnotation(Db db, StorageRequest request)
     {
-        var container = db.GetContainer(ContainerOf(request));
+        var container = db.GetContainer(request.Key);
         var blob = CheckIncremental(GetAddressed(db, container.Id, request), request);
         Lease.CheckRead(blob.Lease, request.Header("x-ms-lease-id"), "Blob", request.Now);
         Conditions.FromRequest(request).CheckWrite(blob.ETag, blob.LastModified, MatchTags(container.Name, blob.Tags));
@@ -149,7 +149,7 @@ public sealed partial class BlobProtocol
     {
         var (blob, result) = await storage.Database.WriteAsync(db =>
         {
-            var container = db.GetContainer(ContainerOf(request));
+            var container = db.GetContainer(request.Key);
             var current = CheckIncremental(db.GetBlob(container.Id, BlobOf(request)), request);
             Conditions.FromRequest(request).CheckWrite(current.ETag, current.LastModified, MatchTags(container.Name, current.Tags));
             var outcome = ApplyLease(request, current.Lease);

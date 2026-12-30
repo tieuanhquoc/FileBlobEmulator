@@ -49,7 +49,7 @@ public sealed partial class BlobProtocol
         var retention = await RetentionAsync(request);
         await storage.Database.WriteAsync(db =>
         {
-            if (!retention.Restore(db, db.GetContainer(ContainerOf(request)).Id, BlobOf(request)))
+            if (!retention.Restore(db, db.GetContainer(request.Key).Id, BlobOf(request)))
                 throw BlobRepository.BlobNotFound();
         });
         request.Http.Response.ContentLength = 0;

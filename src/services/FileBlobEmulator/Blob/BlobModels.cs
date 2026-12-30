@@ -117,10 +117,13 @@ internal static class BlobKeys
 }
 
 public sealed record ContainerRow(
-    long Id, string Name, string ETag, DateTimeOffset LastModified, Dictionary<string, string> Metadata,
+    long Id, ResourceKey Key, string ETag, DateTimeOffset LastModified, Dictionary<string, string> Metadata,
     string? PublicAccess, List<AccessPolicy> Policies, Lease? Lease, DateTimeOffset? Expires = null, PathAccess? RootAccess = null)
 {
     public const string Columns = "id, name, etag, last_modified, metadata, public_access, acl, lease, expires, root_access";
+
+    /// <summary>Without the store. For a deleted container it also has the time of the deletion.</summary>
+    public string Name => Key.Name;
 
     // Not allowed in the name of a container, so the key of a deleted one never stands in the way of a new one.
     private const char DeletedSeparator = '~';
@@ -142,7 +145,7 @@ public sealed record ContainerRow(
     public static string DeletedName(string name, string version) => $"{name}{DeletedSeparator}{version}";
 
     public static ContainerRow Map(DbDataReader row) => new(
-        row.GetInt64(0), KeyCodec.Read(row, 1), row.GetString(2), Json.Time(row, 3), Json.Map(row.GetString(4)),
+        row.GetInt64(0), ResourceKey.Load(KeyCodec.Read(row, 1)), row.GetString(2), Json.Time(row, 3), Json.Map(row.GetString(4)),
         row.IsDBNull(5) ? null : row.GetString(5), AccessPolicies.Load(row.GetString(6)),
         Lease.Load(row.IsDBNull(7) ? null : row.GetString(7)), row.IsDBNull(8) ? null : Json.Time(row, 8),
         row.IsDBNull(9) ? null : Json.Load<PathAccess>(row.GetString(9)));

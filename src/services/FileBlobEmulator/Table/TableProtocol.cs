@@ -9,14 +9,15 @@ using static FileBlobEmulator.Http.ProtocolParts;
 namespace FileBlobEmulator.Table;
 
 /// <summary>Table service: routing and operations on tables. Entities and batches are in the other parts.</summary>
-public sealed partial class TableProtocol(StorageEngine storage, ServiceProperties properties, RequestAuthenticator authenticator, StorageAccount account)
+public sealed partial class TableProtocol(StorageEngine storage, ServiceProperties properties, RequestAuthenticator authenticator, Accounts accounts)
     : IStorageProtocol
 {
     private const int MaxResultsPerPage = 1000;
 
     // Permissions follow the SAS tables of the public protocol.
-    private static readonly Operation QueryTablesOperation = new("QueryTables", "", "c", "l");
-    private static readonly Operation CreateTableOperation = new("CreateTable", "", "c", "cw", IsWrite: true);
+    private static readonly Operation QueryTablesOperation = new("QueryTables", "", "c", "l") { HandlerChecksRights = true };
+    private static readonly Operation GetTableOperation = new("GetTable", "", "c", "l");
+    private static readonly Operation CreateTableOperation = new("CreateTable", "", "c", "cw", IsWrite: true) { HandlerChecksRights = true };
     private static readonly Operation DeleteTableOperation = new("DeleteTable", "", "c", "d", IsWrite: true);
     private static readonly Operation GetAclOperation = new("GetTableAcl", "", "c", "");
     private static readonly Operation SetAclOperation = new("SetTableAcl", "", "c", "", IsWrite: true);
@@ -25,11 +26,11 @@ public sealed partial class TableProtocol(StorageEngine storage, ServiceProperti
     private static readonly Operation UpdateOperation = new("UpdateEntity", "u", "o", "u", IsWrite: true);
     private static readonly Operation UpsertOperation = new("InsertOrUpdateEntity", "au", "o", "au", IsWrite: true) { NeedsAllPermissions = true };
     private static readonly Operation DeleteOperation = new("DeleteEntity", "d", "o", "d", IsWrite: true);
-    private static readonly Operation BatchOperation = new("Batch", "", "o", "", IsWrite: true) { AnyPermission = true };
+    private static readonly Operation BatchOperation = new("Batch", "", "o", "", IsWrite: true) { AnyPermission = true, HandlerChecksRights = true };
 
     public ServiceKind Kind => ServiceKind.Table;
 
-    public async Task<ResourceAccess?> LoadAccessAsync(string resource) =>
+    public async Task<ResourceAccess?> LoadAccessAsync(ResourceKey resource) =>
         await storage.Database.ReadAsync(db => db.FindTable(resource)) is { } table ? new ResourceAccess(null, table.Policies) : null;
 
     public Task WriteErrorAsync(HttpContext http, StorageException failure, string requestId) =>
@@ -50,8 +51,8 @@ public sealed partial class TableProtocol(StorageEngine storage, ServiceProperti
             {
                 ("GET", null) => new OperationRoute(QueryTablesOperation, QueryTables),
                 ("POST", null) => new OperationRoute(CreateTableOperation, CreateTable),
-                ("GET", { } name) => new OperationRoute(QueryTablesOperation, (_, _) => GetTable(request, name)),
-                ("DELETE", { } name) => new OperationRoute(DeleteTableOperation, (_, _) => DeleteTable(request, name)),
+                ("GET", { } name) => new OperationRoute(GetTableOperation with { Target = name }, (_, _) => GetTable(request, name)),
+                ("DELETE", { } name) => new OperationRoute(DeleteTableOperation with { Target = name }, (_, _) => DeleteTable(request, name)),
                 _ => throw Unsupported()
             };
         }
@@ -90,7 +91,7 @@ public sealed partial class TableProtocol(StorageEngine storage, ServiceProperti
         var limit = PageSize(request);
         var level = TableJson.LevelOf(request);
         var start = DecodeKey(request, "NextTableName") ?? "";
-        var names = await storage.Database.ReadAsync(db => db.TablesFrom(start).Select(table => table.Name)
+        var names = await storage.Database.ReadAsync(db => db.TablesFrom(request.Store, start).Select(table => table.Name).Where(grant.Sees(request))
             .Where(name => filter.Matches(property => property is "TableName" ? new EdmValue(EdmType.String, name) : null))
             .Take(limit + 1).ToList());
         if (names.Count > limit)
@@ -113,7 +114,7 @@ public sealed partial class TableProtocol(StorageEngine storage, ServiceProperti
 
     private async Task GetTable(StorageRequest request, string name)
     {
-        var table = await storage.Database.ReadAsync(db => db.GetTable(name));
+        var table = await storage.Database.ReadAsync(db => db.GetTable(request.Store.Resource(name)));
         await WriteTableAsync(request, 200, table.Name);
     }
 
@@ -122,11 +123,15 @@ public sealed partial class TableProtocol(StorageEngine storage, ServiceProperti
         using var body = await ReadJsonAsync(request);
         var name = body.RootElement.TryGetProperty("TableName", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()! : "";
         CheckTableName(name);
+        var key = request.Store.Resource(name);
+        // The name is only in the body. Whoever can reach a table that exists is told so, like for Operation.AlreadyExistsCode.
+        RequestAuthenticator.RequireRole(grant, request, name, Role.Reader);
         await storage.Database.WriteAsync(db =>
         {
-            if (db.FindTable(name) is not null)
+            if (db.FindTable(key) is not null)
                 throw new StorageException(409, "TableAlreadyExists", "The table specified already exists.");
-            db.InsertTable(name);
+            RequestAuthenticator.RequireRole(grant, request, name, Role.Manager);
+            db.InsertTable(key);
         });
         request.Http.Response.Headers.Location = $"{request.Endpoint}/Tables('{name}')";
         if (WantsNoContent(request))
@@ -149,17 +154,17 @@ public sealed partial class TableProtocol(StorageEngine storage, ServiceProperti
     private async Task DeleteTable(StorageRequest request, string name)
     {
         await storage.Database.WriteAsync(db => db.DeleteTable(
-            (db.FindTable(name) ?? throw new StorageException(404, "ResourceNotFound", "The specified resource does not exist.")).Id));
+            (db.FindTable(request.Store.Resource(name)) ?? throw new StorageException(404, "ResourceNotFound", "The specified resource does not exist.")).Id));
         request.Http.Response.StatusCode = 204;
     }
 
     private async Task GetTableAcl(StorageRequest request, Grant grant) => await XmlBody.WriteAsync(request.Http, 200,
-        AccessPolicies.ToXml((await storage.Database.ReadAsync(db => db.GetTable(request.Resource!))).Policies));
+        AccessPolicies.ToXml((await storage.Database.ReadAsync(db => db.GetTable(request.Key))).Policies));
 
     private async Task SetTableAcl(StorageRequest request, Grant grant)
     {
         var policies = AccessPolicies.FromXml(await XmlBody.ReadAsync(request));
-        await storage.Database.WriteAsync(db => db.SaveTable(db.GetTable(request.Resource!) with { Policies = policies }));
+        await storage.Database.WriteAsync(db => db.SaveTable(db.GetTable(request.Key) with { Policies = policies }));
         request.Http.Response.StatusCode = 204;
     }
 

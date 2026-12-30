@@ -142,7 +142,7 @@ public sealed partial class ShareProtocol
         var url = request.Header(header) ?? throw StorageException.MissingHeader(header);
         var source = await request.Http.RequestServices.GetRequiredService<StorageDispatcher>()
             .AuthorizeSourceAsync(request, grant, url, isDirectory ? DirectoryRenameSources : FileRenameSources);
-        if (!string.Equals(source.Resource, request.Resource, StringComparison.Ordinal) || source.HasQuery(SnapshotParameter))
+        if (source.Key != request.Key || source.HasQuery(SnapshotParameter))
             throw StorageException.InvalidHeader(header, source.UrlWithoutToken());
         var from = SharePath.Parse(source.Item, IsTrue(request, "x-ms-source-allow-trailing-dot"));
         var path = PathOf(request);
@@ -218,7 +218,7 @@ public sealed partial class ShareProtocol
         var path = PathOf(request);
         var exists = await storage.Database.ReadAsync(db =>
         {
-            var share = db.GetShare(request.Resource, request.MomentQuery(SnapshotParameter));
+            var share = db.GetShare(request.Key,request.MomentQuery(SnapshotParameter));
             return path.Length == 0 || db.FindItem(share.Id, GetParent(db, share, path).Id, path[^1]) is not null;
         });
         if (!exists)

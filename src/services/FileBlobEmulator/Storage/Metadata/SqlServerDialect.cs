@@ -37,6 +37,7 @@ public sealed partial class SqlServerDialect : RemoteDialect
     public override string? ReleaseSavepoint => null;
 
     protected override string CountTables => "SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID()";
+    protected override string WiderContainerName => "ALTER TABLE containers ALTER COLUMN name VARBINARY(200) NOT NULL";
 
     protected override IReadOnlyDictionary<string, string> TypeNames { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
     {

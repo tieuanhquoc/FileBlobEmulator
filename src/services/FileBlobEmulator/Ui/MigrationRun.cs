@@ -11,7 +11,9 @@ namespace FileBlobEmulator.Ui;
 /// <param name="QueueMessages">Copies messages, which hides them in the source for a while.</param>
 /// <param name="DataLake">Copies directories and access control lists.</param>
 /// <param name="Items">What is copied and where to. Null to find out what there is, without writing anything.</param>
-internal sealed record MigrationInput(string? Source, S3Input? S3, bool Overwrite, bool QueueMessages, bool DataLake, IReadOnlyList<MigrationItem>? Items);
+/// <param name="Store">The store it goes to. Null for the main store.</param>
+internal sealed record MigrationInput(
+    string? Source, S3Input? S3, bool Overwrite, bool QueueMessages, bool DataLake, IReadOnlyList<MigrationItem>? Items, string? Store);
 
 internal sealed record S3Input(string? Endpoint, string? Region, string? AccessKey, string? SecretKey);
 
@@ -187,6 +189,7 @@ internal sealed class MigrationRun
                 isCheck = _input.Items is null,
                 message = _message,
                 source = Source,
+                store = _input.Store,
                 overwrite = _input.Overwrite,
                 queueMessages = _input.QueueMessages,
                 dataLake = _input.DataLake,

@@ -6,8 +6,8 @@ namespace FileBlobEmulator.Storage.Content;
 
 /// <summary>
 /// Keys of new objects: container/path~id for a whole blob, container/path~parts/id for a piece of one, and
-/// container/path/~id for a directory. The id makes a key unique, so nothing is ever written over another object, and
-/// the rest is only for people who look into the bucket. Nothing reads the name of a blob from it, so it may be
+/// container/path/~id for a directory. Other stores than the main one have a folder each. The id makes a key unique, so
+/// nothing is ever written over another object, and the rest is only for people who look into the bucket. Nothing reads the name of a blob from it, so it may be
 /// shortened and cleaned.
 /// </summary>
 internal static class S3ObjectNames
@@ -19,8 +19,9 @@ internal static class S3ObjectNames
     // and created again would lose the new object together with the old one.
     private const string FolderMark = "/~";
 
-    // Not a valid name for a container, so the two never meet.
+    // Not valid names for a container, so they never meet one.
     private const string SharesFolder = "_shares/";
+    private const string StoresFolder = "_stores/";
 
     // How every object was named before schema version 4. A container can be called chunks too, but its objects always
     // have one of the marks.
@@ -38,7 +39,9 @@ internal static class S3ObjectNames
     public static string Create(string prefix, ContentOwner owner, string id)
     {
         var mark = owner.IsFolder ? FolderMark : owner.IsWhole ? WholeMark : PartsMark;
-        var folder = (owner.IsShare ? SharesFolder : "") + Clean(owner.Root, MaxSegmentBytes) + "/";
+        var store = owner.Root.Store;
+        var folder = (store.IsMain ? "" : StoresFolder + Clean(store.Name, MaxSegmentBytes) + "/") +
+                     (owner.IsShare ? SharesFolder : "") + Clean(owner.Root.Name, MaxSegmentBytes) + "/";
         var room = MaxKeyBytes - Encoding.UTF8.GetByteCount(prefix) - Encoding.UTF8.GetByteCount(folder) - mark.Length - IdLength;
         var path = Shorten(string.Join('/', owner.Path.Split('/').Select(segment => Clean(segment, MaxSegmentBytes))), room);
         // What comes before the next slash becomes a part of the last segment. Which one that is, is only known after the
