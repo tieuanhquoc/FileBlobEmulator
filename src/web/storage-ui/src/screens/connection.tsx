@@ -1,24 +1,20 @@
 import { useState } from "react";
+import { Link } from "wouter";
 import { Input } from "@/components/base/input/input";
-import { defaultAddress, endpointAt, isAddress, type Service, serviceAddress, setServiceAddress } from "@/lib/service-address";
+import type { Service } from "@/api/session";
+import { connectionStringsOf, services } from "@/lib/connection-strings";
+import { defaultAddress, endpointAt, isAddress, serviceAddress, setServiceAddress } from "@/lib/service-address";
 import { useSession } from "@/lib/session-context";
 import { CopyField } from "@/ui/copy-field";
 import { Body, Card, TopBar } from "@/ui/top-bar";
-
-/** `label` is a part of connection strings, `title` is what people read. */
-const services: { id: Service; label: string; title: string }[] = [
-    { id: "blob", label: "Blob", title: "Blobs" },
-    { id: "queue", label: "Queue", title: "Queues" },
-    { id: "table", label: "Table", title: "Tables" },
-    { id: "file", label: "File", title: "File shares" },
-];
 
 export function Connection() {
     const session = useSession();
     const [addresses, setAddresses] = useState(() => Object.fromEntries(services.map(({ id }) => [id, serviceAddress(session, id)])) as Record<Service, string>);
     const endpoint = (id: Service) => endpointAt(addresses[id], session);
-    const connectionString = (account: string, endpoints: string[]) =>
-        [`DefaultEndpointsProtocol=${location.protocol.replace(":", "")}`, `AccountName=${account}`, "AccountKey=<your key>", ...endpoints, ""].join(";");
+    // Only the account key goes with the name of the store. Any other key is found by its own name.
+    const accountName = session.isAdmin ? session.account : "<name of your key>";
+    const { main, byService } = connectionStringsOf(session, accountName, "<your key>", (id) => addresses[id]);
 
     const change = (id: Service, address: string) => {
         setAddresses((previous) => ({ ...previous, [id]: address }));
@@ -63,25 +59,27 @@ export function Connection() {
                             ))}
                             {session.goesByPath && (
                                 <p className="text-sm text-tertiary">
-                                    Blobs and file shares have the same address here. An app that uses file shares also needs {session.account}-file as the name of the account.
+                                    Blobs and file shares have the same address here. An app that uses file shares also needs {accountName}-file as the name of the account.
                                 </p>
                             )}
                         </section>
                         <section className="flex flex-col gap-3">
                             <header>
                                 <h2 className="text-md font-semibold">Connection string</h2>
-                                <p className="mt-1 text-sm text-tertiary">Put your account key in place of &lt;your key&gt;. This page does not know it.</p>
+                                <p className="mt-1 text-sm text-tertiary">
+                                    {session.isAdmin
+                                        ? "Put the account key of the server in place of <your key>. This page does not know it. "
+                                        : "Put the name and the text of one of your keys in here. "}
+                                    A key for one app, with a complete connection string, is made at{" "}
+                                    <Link href="/me" className="rounded font-medium text-brand-secondary outline-focus-ring hover:underline focus-visible:outline-2">
+                                        {session.isAdmin ? "My account" : "My access and keys"}
+                                    </Link>
+                                    .
+                                </p>
                             </header>
-                            <CopyField
-                                text={connectionString(
-                                    session.account,
-                                    // By the path, file shares are only found with the name below.
-                                    services.filter(({ id }) => !session.goesByPath || id !== "file").map(({ id, label }) => `${label}Endpoint=${endpoint(id)}`),
-                                )}
-                                label="connection string"
-                            />
+                            <CopyField text={main} label="connection string" />
                         </section>
-                        {session.goesByPath && (
+                        {byService.length > 0 && (
                             <section className="flex flex-col gap-3">
                                 <header>
                                     <h2 className="text-md font-semibold">File shares, and queues and tables in .NET</h2>
@@ -90,16 +88,9 @@ export function Connection() {
                                         needs it for queues and tables too, because it loses the path of an address.
                                     </p>
                                 </header>
-                                {services
-                                    .filter(({ id }) => id !== "blob")
-                                    .map(({ id, label, title }) => (
-                                        <CopyField
-                                            key={id}
-                                            title={title}
-                                            text={connectionString(`${session.account}-${id}`, [`${label}Endpoint=${endpoint("blob")}`])}
-                                            label={`${label} connection string`}
-                                        />
-                                    ))}
+                                {byService.map(({ id, label, title, text }) => (
+                                    <CopyField key={id} title={title} text={text} label={`${label} connection string`} />
+                                ))}
                             </section>
                         )}
                     </div>

@@ -254,6 +254,13 @@ internal sealed class BackupSnapshot(string path, BackupManifest manifest)
         }
     }
 
+    /// <summary>One column with text of all rows. Empty when the backup is older than the table.</summary>
+    public List<string> Texts(string table, string column)
+    {
+        var position = manifest.Find(table)?.Columns.IndexOf(column) ?? -1;
+        return position < 0 ? [] : [.. Rows(table).Select(row => row[position].GetString()!)];
+    }
+
     public List<BackupChunk> Chunks() =>
         [.. Rows(StoreTables.Chunks).Select(row => new BackupChunk(row[0].GetString()!, row[1].GetInt64(), row[2].GetString()))];
 }

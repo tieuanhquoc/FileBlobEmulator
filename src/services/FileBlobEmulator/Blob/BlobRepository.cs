@@ -12,34 +12,47 @@ namespace FileBlobEmulator.Blob;
 /// </summary>
 internal static class BlobRepository
 {
-    public static ContainerRow? FindContainer(this Db db, string name) => db.First(
-        $"SELECT {ContainerRow.Columns} FROM containers WHERE name = ?1 AND expires IS NULL", ContainerRow.Map, db.Key(name));
+    public static ContainerRow? FindContainer(this Db db, ResourceKey key) => db.First(
+        $"SELECT {ContainerRow.Columns} FROM containers WHERE name = ?1 AND expires IS NULL", ContainerRow.Map, db.Key(key.Stored));
 
-    public static ContainerRow GetContainer(this Db db, string? name) => db.FindContainer(name ?? "") ??
+    public static ContainerRow GetContainer(this Db db, ResourceKey key) => db.FindContainer(key) ??
         throw new StorageException(404, "ContainerNotFound", "The specified container does not exist.");
 
     /// <summary>A deleted container that can still be restored.</summary>
-    public static ContainerRow? FindDeletedContainer(this Db db, string name, string version, DateTimeOffset now) => db.First(
+    public static ContainerRow? FindDeletedContainer(this Db db, ResourceKey key, string version, DateTimeOffset now) => db.First(
         $"SELECT {ContainerRow.Columns} FROM containers WHERE name = ?1 AND expires > ?2",
-        ContainerRow.Map, db.Key(ContainerRow.DeletedName(name, version)), now.Ticks);
+        ContainerRow.Map, db.Key(key.Store.Resource(ContainerRow.DeletedName(key.Name, version)).Stored), now.Ticks);
 
-    /// <summary>Containers after a key in listing order, at most <paramref name="count"/>.</summary>
-    public static List<ContainerRow> ContainersAfter(this Db db, string prefix, string marker, bool deleted, DateTimeOffset now, int count) =>
+    /// <summary>Containers of a store after a key in listing order, at most <paramref name="count"/>.</summary>
+    /// <param name="db">Any connection.</param>
+    /// <param name="store">The store.</param>
+    /// <param name="prefix">What the names start with.</param>
+    /// <param name="marker">The last name of the page before.</param>
+    /// <param name="deleted">Also those that can still be restored.</param>
+    /// <param name="now">Time of the request.</param>
+    /// <param name="count">Most rows to return.</param>
+    /// <param name="isVisible">Whether the caller may see a container of this name. The others do not count.</param>
+    public static List<ContainerRow> ContainersAfter(
+        this Db db, StoreScope store, string prefix, string marker, bool deleted, DateTimeOffset now, int count, Func<string, bool> isVisible) =>
         KeyOrder.Pages<ContainerRow>((last, size) => db.Query(
                 $"""
                  SELECT {ContainerRow.Columns} FROM containers
                  WHERE name >= ?1 AND name > ?2 AND (expires IS NULL OR (?3 = 1 AND expires > ?4)) ORDER BY name LIMIT ?5
-                 """, ContainerRow.Map, db.Key(prefix), db.Key(last?.Name ?? marker), deleted ? 1L : 0L, now.Ticks, (long)size),
+                 """, ContainerRow.Map, db.Key(store.Prefix + prefix), db.Key(last?.Key.Stored ?? store.Prefix + marker), deleted ? 1L : 0L, now.Ticks, (long)size),
                 Math.Min(count, KeyOrder.PageSize))
-            .TakeWhile(row => row.Name.StartsWith(prefix, StringComparison.Ordinal)).Take(count).ToList();
+            .TakeWhile(row => row.Key.Stored.StartsWith(store.Prefix + prefix, StringComparison.Ordinal))
+            .Where(row => store.Owns(row.Key.Stored) && isVisible(row.DisplayName)).Take(count).ToList();
 
-    public static void InsertContainer(this WriteDb db, ContainerRow row) => db.Execute(
-        "INSERT INTO containers(name, etag, last_modified, metadata, public_access, acl) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-        db.Key(row.Name), row.ETag, row.LastModified.Ticks, Json.Save(row.Metadata), row.PublicAccess, AccessPolicies.Save(row.Policies));
+    public static void InsertContainer(this WriteDb db, ContainerRow row)
+    {
+        db.RequireStore(row.Key.Store);
+        db.Execute("INSERT INTO containers(name, etag, last_modified, metadata, public_access, acl) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            db.Key(row.Key.Stored), row.ETag, row.LastModified.Ticks, Json.Save(row.Metadata), row.PublicAccess, AccessPolicies.Save(row.Policies));
+    }
 
     /// <summary>Hides a container under another name until it expires, or brings it back.</summary>
-    public static void MoveContainer(this WriteDb db, long id, string name, DateTimeOffset? expires) => db.Execute(
-        "UPDATE containers SET name = ?2, expires = ?3, lease = NULL WHERE id = ?1", id, db.Key(name), expires?.Ticks);
+    public static void MoveContainer(this WriteDb db, long id, ResourceKey key, DateTimeOffset? expires) => db.Execute(
+        "UPDATE containers SET name = ?2, expires = ?3, lease = NULL WHERE id = ?1", id, db.Key(key.Stored), expires?.Ticks);
 
     public static bool HasProtectedBlobs(this Db db, long containerId, DateTimeOffset now) => db.Scalar<long>(
         "SELECT COUNT(*) FROM blobs WHERE container_id = ?1 AND protected_until > ?2", containerId, now.Ticks) > 0;
@@ -156,10 +169,10 @@ internal static class BlobRepository
         BlobRow.Map, containerId, db.Key(name), db.Key(Schema.BaseBlob));
 
     /// <summary>
-    /// Blobs with tags in the order they were created, of one container or of all. Fetched only as far as the caller
-    /// enumerates.
+    /// Blobs with tags in the order they were created, of one container or of all in a store. Fetched only as far as the
+    /// caller enumerates.
     /// </summary>
-    public static IEnumerable<TaggedBlob> TaggedBlobsAfter(this Db db, long? containerId, long afterId) =>
+    public static IEnumerable<TaggedBlob> TaggedBlobsAfter(this Db db, StoreScope store, long? containerId, long afterId) =>
         KeyOrder.Pages<TaggedBlob>((last, size) => db.Query(
             """
             SELECT blobs.id, containers.name, blobs.name, blobs.full_name, blobs.tags
@@ -167,8 +180,9 @@ internal static class BlobRepository
             WHERE blobs.id > ?1 AND blobs.snapshot = ?2 AND blobs.tags <> '{}' AND (?3 = 0 OR blobs.container_id = ?3)
               AND containers.expires IS NULL AND (blobs.expires IS NULL OR blobs.expires > ?4 OR blobs.protected_until > ?4)
             ORDER BY blobs.id LIMIT ?5
-            """, row => new TaggedBlob(row.GetInt64(0), KeyCodec.Read(row, 1), KeyCodec.Read(row, 2, 3), Json.Map(row.GetString(4))),
-            last?.Id ?? afterId, db.Key(Schema.BaseBlob), containerId ?? 0L, DateTimeOffset.UtcNow.Ticks, (long)size));
+            """, row => new TaggedBlob(row.GetInt64(0), ResourceKey.Load(KeyCodec.Read(row, 1)), KeyCodec.Read(row, 2, 3), Json.Map(row.GetString(4))),
+            last?.Id ?? afterId, db.Key(Schema.BaseBlob), containerId ?? 0L, DateTimeOffset.UtcNow.Ticks, (long)size))
+            .Where(blob => store.Owns(blob.Key.Stored));
 
     /// <summary>Every content change gives a new ETag, so an equal ETag means equal content.</summary>
     public static string? ETagOf(this Db db, long blobId) => db.Scalar<string>("SELECT etag FROM blobs WHERE id = ?1", blobId);
@@ -340,4 +354,7 @@ public sealed record StagedBlock(string Id, long Length, ChunkAddress Chunk)
     public string ChunkId => Chunk.Id;
 }
 
-internal sealed record TaggedBlob(long Id, string Container, string Name, Dictionary<string, string> Tags);
+internal sealed record TaggedBlob(long Id, ResourceKey Key, string Name, Dictionary<string, string> Tags)
+{
+    public string Container => Key.Name;
+}

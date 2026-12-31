@@ -10,10 +10,10 @@ export interface Buckets {
     chosen: Record<string, string>;
 }
 
-export const readBuckets = (): Promise<Buckets> => call("GET", "/api/buckets");
+export const readBuckets = (store: string): Promise<Buckets> => call("GET", `/api/buckets?${new URLSearchParams({ store })}`);
 
 /** Checks that the server can keep content there, and changes nothing for a container. */
-export const checkBucket = (bucket: string): Promise<Buckets> => call("POST", "/api/buckets", { bucket });
+export const checkBucket = (store: string, bucket: string): Promise<Buckets> => call("POST", "/api/buckets", { store, bucket });
 
 /** New content of the container goes to this bucket, or to the default one when it is empty. */
-export const chooseBucket = (container: string, bucket: string): Promise<Buckets> => call("POST", "/api/buckets", { container, bucket });
+export const chooseBucket = (store: string, container: string, bucket: string): Promise<Buckets> => call("POST", "/api/buckets", { store, container, bucket });

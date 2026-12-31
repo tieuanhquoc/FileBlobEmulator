@@ -1,28 +1,27 @@
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text.Json;
 using FileBlobEmulator.Auth;
-using FileBlobEmulator.Hosting;
 using FileBlobEmulator.Http;
 using FileBlobEmulator.Storage;
 using FileBlobEmulator.Storage.Content;
+using FileBlobEmulator.Storage.Metadata;
 using Microsoft.AspNetCore.Http.Features;
 using ContentDispositionHeaderValue = Microsoft.Net.Http.Headers.ContentDispositionHeaderValue;
 
 namespace FileBlobEmulator.Ui;
 
 /// <summary>
-/// The port of the web page. It serves the page, signs people in, and passes their requests on to the storage services.
+/// The port of the web page. It serves the page and passes the requests of whoever is signed in on to the storage services.
 /// Data takes the same way as on the other ports, only the proof of access is a session instead of a signature.
 /// </summary>
-internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine storage, ServerOptions options, UiSessions sessions, MigrationRunner migration)
+internal sealed class UiEndpoint(
+    StorageDispatcher dispatcher, StorageEngine storage, Accounts accounts, SessionApi session, AccountsApi administration, MigrationRunner migration)
 {
     private const string ApiPrefix = "/api/";
     private const string SignedVersion = "2025-11-05";
     private const string BlobPermissions = "racwd";
     private const string ContainerPermissions = "racwdl";
+    private const string ReadingPermissions = "rl";
     private const int MaxHours = 24 * 365;
-    private const long MaxBodySize = 64 * 1024;
 
     // With a line for everything that is copied.
     private const long MaxMigrationSize = 8 * 1024 * 1024;
@@ -34,8 +33,6 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
 
     // Stored content belongs to someone else. Opened as a page it must not run with the session of the person who looks at it.
     private const string ContentPolicy = "sandbox; default-src 'none'; frame-ancestors 'none'";
-
-    private static readonly Grant AccountAccess = new(HasAccountKey: true);
 
     private static readonly (string Prefix, ServiceKind Kind)[] Services =
         [("blob", ServiceKind.Blob), ("queue", ServiceKind.Queue), ("table", ServiceKind.Table), ("file", ServiceKind.File)];
@@ -62,48 +59,45 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
         var route = target[ApiPrefix.Length..];
         if (!IsFromThisPage(http.Request, route))
         {
-            await RefuseAsync(http, 403, "This request does not come from the storage page.");
+            await UiJson.RefuseAsync(http, 403, "This request does not come from the storage page.");
             return;
         }
 
         if (route is "session")
         {
-            await HandleSessionAsync(http);
+            await session.HandleAsync(http);
             return;
         }
 
-        if (!sessions.IsActive(http.Request.Cookies[CookieName(http.Request)]))
+        // Asked with every request, so that a change of the rights counts at once.
+        var find = session.Watch(http.Request);
+        if (find() is not { } visitor)
         {
-            await RefuseAsync(http, 401, "Sign in first.");
+            await UiJson.RefuseAsync(http, 401, "Sign in first.");
             return;
         }
 
-        await HandleSignedInAsync(http, route);
+        RecheckedBody.Attach(http, () => find() is { } now && now.IsAdmin == visitor.IsAdmin && now.MustChangePassword == visitor.MustChangePassword
+            ? Task.CompletedTask
+            : throw new StorageException(401, "NoAuthenticationInformation", "Your access has changed in the meantime. Nothing was changed."));
+        try
+        {
+            await HandleSignedInAsync(http, route, visitor, find);
+        }
+        catch (StorageException ex)
+        {
+            await UiJson.RefuseAsync(http, ex.Status, ex.Message);
+        }
     }
 
-    private async Task HandleSignedInAsync(HttpContext http, string route)
+    private async Task HandleSignedInAsync(HttpContext http, string route, Visitor visitor, Func<Visitor?> find)
     {
-        if (route is "sas" && HttpMethods.IsPost(http.Request.Method))
-        {
-            await CreateSasAsync(http);
+        var (path, _) = StorageRequest.SplitTarget(route);
+        if (await administration.TryHandleAsync(http, path, visitor))
             return;
-        }
-
-        if (route is "buckets" && storage.Places is { } places)
+        if (visitor.MustChangePassword)
         {
-            await HandleBucketsAsync(http, places);
-            return;
-        }
-
-        if (migration.IsAvailable && route is "migration")
-        {
-            await HandleMigrationAsync(http);
-            return;
-        }
-
-        if (migration.IsAvailable && route is "migration/problems" && HttpMethods.IsGet(http.Request.Method))
-        {
-            await SendProblemsAsync(http);
+            await UiJson.RefuseAsync(http, 403, "Change your password first.");
             return;
         }
 
@@ -111,19 +105,40 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
         {
             if (!route.StartsWith(prefix + "/", StringComparison.Ordinal))
                 continue;
-            await ForwardAsync(http, kind, route[prefix.Length..]);
+            await ForwardAsync(http, kind, route[prefix.Length..], () => find() is { MustChangePassword: false } now
+                ? new Grant(now.RightsIn(accounts.Current), HasAccountKey: true)
+                : throw new StorageException(401, "NoAuthenticationInformation", "Sign in first."));
             return;
         }
 
-        await RefuseAsync(http, 404, "There is nothing at this address.");
+        if (path is "sas" && HttpMethods.IsPost(http.Request.Method))
+        {
+            await CreateSasAsync(http, visitor);
+            return;
+        }
+
+        var handle = path switch
+        {
+            "buckets" when storage.Places is { } places => _ => HandleBucketsAsync(http, places),
+            "migration" when migration.IsAvailable => HandleMigrationAsync,
+            "migration/problems" when migration.IsAvailable && HttpMethods.IsGet(http.Request.Method) => SendProblemsAsync,
+            _ => (Func<HttpContext, Task>?)null
+        };
+        if (handle is null)
+            await UiJson.RefuseAsync(http, 404, "There is nothing at this address.");
+        // They reach the content of every store, and addresses that only this server may reach.
+        else if (!visitor.IsAdmin)
+            await UiJson.RefuseAsync(http, 403, "Only a server admin can do this.");
+        else
+            await handle(http);
     }
 
-    private async Task ForwardAsync(HttpContext http, ServiceKind kind, string target)
+    private async Task ForwardAsync(HttpContext http, ServiceKind kind, string target, Func<Grant> grant)
     {
         if (HttpMethods.IsOptions(http.Request.Method))
         {
             // The rules of the storage services say who may call their ports. They must not open this one.
-            await RefuseAsync(http, 403, "Other sites cannot use this port.");
+            await UiJson.RefuseAsync(http, 403, "Other sites cannot use this port.");
             return;
         }
 
@@ -154,84 +169,13 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
 
             return Task.CompletedTask;
         });
-        await dispatcher.HandleAsync(http, kind, AccountAccess);
+        await dispatcher.HandleAsync(http, kind, grant);
     }
-
-    private async Task HandleSessionAsync(HttpContext http)
-    {
-        var name = CookieName(http.Request);
-        var token = http.Request.Cookies[name];
-        switch (http.Request.Method)
-        {
-            case "GET":
-                await http.Response.WriteAsJsonAsync(Describe(http, sessions.IsActive(token)), http.RequestAborted);
-                return;
-            case "DELETE":
-                sessions.End(token);
-                http.Response.Cookies.Delete(name, new CookieOptions { Path = CookiePath(http.Request) });
-                await http.Response.WriteAsJsonAsync(Describe(http, false), http.RequestAborted);
-                return;
-            case "POST":
-                break;
-            default:
-                await RefuseAsync(http, 405, "This method is not supported here.");
-                return;
-        }
-
-        if (await ReadAsync<SignIn>(http) is not { } input)
-            return;
-        // Compared as bytes, because the same key can be written in more than one way.
-        var key = new byte[input.Key?.Length ?? 0];
-        var isKnown = Convert.TryFromBase64String(input.Key ?? "", key, out var length) &&
-                      options.Account.Keys.Any(known => CryptographicOperations.FixedTimeEquals(known, key.AsSpan(0, length)));
-        if (!isKnown || (input.Account is { Length: > 0 } wanted && !wanted.Equals(options.Account.Name, StringComparison.Ordinal)))
-        {
-            await RefuseAsync(http, 403, "This key does not match the server.");
-            return;
-        }
-
-        http.Response.Cookies.Append(name, sessions.Start(), new CookieOptions
-        {
-            HttpOnly = true, SameSite = SameSiteMode.Strict, Secure = http.Request.IsHttps, Path = CookiePath(http.Request), IsEssential = true
-        });
-        await http.Response.WriteAsJsonAsync(Describe(http, true), http.RequestAborted);
-    }
-
-    /// <summary>What the page shows about this server. Nothing of it is told to someone who is not signed in.</summary>
-    private object Describe(HttpContext http, bool isSignedIn) => !isSignedIn
-        ? new { signedIn = false }
-        : new
-        {
-            signedIn = true,
-            account = options.Account.Name,
-            content = options.Storage.S3 is null ? "Disk" : "S3",
-            metadata = options.Storage.Metadata switch
-            {
-                MetadataKind.Postgres => "PostgreSQL",
-                MetadataKind.SqlServer => "SQL Server",
-                MetadataKind.MySql => "MySQL",
-                _ => "SQLite"
-            },
-            ports = new { blob = PortOf(ServiceKind.Blob), queue = PortOf(ServiceKind.Queue), table = PortOf(ServiceKind.Table), file = PortOf(ServiceKind.File) },
-            // Someone who came through the gateway may not reach the ports at all.
-            addresses = options.Gateway is { } gateway && http.Connection.LocalPort == gateway.Port
-                ? new
-                {
-                    blob = gateway.EndpointOf(ServiceKind.Blob), queue = gateway.EndpointOf(ServiceKind.Queue),
-                    table = gateway.EndpointOf(ServiceKind.Table), file = gateway.EndpointOf(ServiceKind.File)
-                }
-                : null,
-            // These addresses are complete, the account does not come after them.
-            goesByPath = http.Request.PathBase.HasValue,
-            migration = migration.IsAvailable
-        };
-
-    private int? PortOf(ServiceKind kind) => options.Ports.Where(port => port.Value == kind).Select(port => (int?)port.Key).FirstOrDefault();
 
     /// <summary>Signs a link for someone without the account key. The page itself cannot, because it does not have the key.</summary>
-    private async Task CreateSasAsync(HttpContext http)
+    private async Task CreateSasAsync(HttpContext http, Visitor visitor)
     {
-        if (await ReadAsync<SasInput>(http) is not { } input)
+        if (await UiJson.ReadAsync<SasInput>(http) is not { } input)
             return;
         var isBlob = !string.IsNullOrEmpty(input.Blob);
         var asked = input.Permissions ?? "";
@@ -239,11 +183,24 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
         var permissions = string.Concat((isBlob ? BlobPermissions : ContainerPermissions).Where(asked.Contains));
         if (string.IsNullOrEmpty(input.Container) || permissions.Length == 0 || permissions.Length != asked.Length || input.Hours is < 1 or > MaxHours)
         {
-            await RefuseAsync(http, 400, "The container, the permissions or the time are not valid.");
+            await UiJson.RefuseAsync(http, 400, "The container, the permissions or the time are not valid.");
             return;
         }
 
-        var path = $"/{options.Account.Name}/{Uri.EscapeDataString(input.Container)}" +
+        var directory = accounts.Current;
+        // Every use of the link asks for the rights again. This only tells the person now instead of whoever gets the link.
+        var needed = permissions.All(ReadingPermissions.Contains) ? Role.Reader : Role.Writer;
+        var signer = FindStore(input.Store) is not { } store || visitor.RightsIn(directory).RoleFor(store, ServiceKind.Blob, input.Container) < needed ? null
+            : visitor.User is { } user ? directory.LinkSignerOf(user, store)
+            : directory.SignersOf(store).First();
+        if (signer is null)
+        {
+            await UiJson.RefuseAsync(http, 403, "Your role does not cover such a link.");
+            return;
+        }
+
+        var account = signer.Names[0];
+        var path = $"/{account}/{Uri.EscapeDataString(input.Container)}" +
                    (isBlob ? "/" + string.Join('/', input.Blob!.Split('/').Select(Uri.EscapeDataString)) : "");
         var expiry = DateTimeOffset.UtcNow.AddHours(input.Hours).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
         var query = $"sv={SignedVersion}&se={Uri.EscapeDataString(expiry)}&sr={(isBlob ? 'b' : 'c')}&sp={permissions}";
@@ -252,51 +209,63 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
         var link = new DefaultHttpContext();
         link.Features.GetRequiredFeature<IHttpRequestFeature>().RawTarget = $"{path}?{query}";
         link.Request.Host = new HostString("localhost");
-        var text = SasToken.ServiceText(StorageRequest.Parse(link, ServiceKind.Blob, options.Account.Name), options.Account.Name);
-        var signature = SharedKey.Sign(options.Account.Keys[0], text);
-        await http.Response.WriteAsJsonAsync(new { path, query = $"{query}&sig={Uri.EscapeDataString(signature)}" }, http.RequestAborted);
+        var signature = SharedKey.Sign(signer.Keys[0], SasToken.ServiceText(StorageRequest.Parse(link, ServiceKind.Blob, directory), account));
+        await UiJson.WriteAsync(http, new { path, query = $"{query}&sig={Uri.EscapeDataString(signature)}" });
     }
 
     /// <summary>
     /// Tells and changes in which bucket the new content of a container is stored. The storage services have no request for
     /// that, so only this page can do it.
     /// </summary>
-    private static async Task HandleBucketsAsync(HttpContext http, ContentPlaces places)
+    private async Task HandleBucketsAsync(HttpContext http, ContentPlaces places)
     {
         try
         {
+            StoreScope? store;
             if (HttpMethods.IsPost(http.Request.Method))
             {
-                if (await ReadAsync<BucketInput>(http) is not { } input)
+                if (await UiJson.ReadAsync<BucketInput>(http) is not { } input)
                     return;
                 var bucket = string.IsNullOrEmpty(input.Bucket) ? null : input.Bucket;
                 if (bucket is not null && !ContentPlaces.IsBucketName(bucket))
                 {
-                    await RefuseAsync(http, 400, "This is not a valid name for a bucket.");
+                    await UiJson.RefuseAsync(http, 400, "This is not a valid name for a bucket.");
                     return;
                 }
 
-                if (!await places.ChooseAsync(string.IsNullOrEmpty(input.Container) ? null : input.Container, bucket))
+                store = FindStore(input.Store);
+                if (store is null || !await places.ChooseAsync(string.IsNullOrEmpty(input.Container) ? null : store.Value.Resource(input.Container), bucket))
                 {
-                    await RefuseAsync(http, 404, "The container does not exist.");
+                    await UiJson.RefuseAsync(http, 404, "The container does not exist.");
                     return;
                 }
             }
-            else if (!HttpMethods.IsGet(http.Request.Method))
+            else if (HttpMethods.IsGet(http.Request.Method))
             {
-                await RefuseAsync(http, 405, "This method is not supported here.");
+                store = FindStore(http.Request.Query["store"]);
+            }
+            else
+            {
+                await UiJson.RefuseMethodAsync(http);
                 return;
             }
 
-            await http.Response.WriteAsJsonAsync(await places.DescribeAsync(), http.RequestAborted);
+            if (store is null)
+                await UiJson.RefuseAsync(http, 404, "This store does not exist.");
+            else
+                await UiJson.WriteAsync(http, await places.DescribeAsync(store.Value));
         }
         catch (StoreException ex)
         {
-            await RefuseAsync(http, 409, ex.Message);
+            await UiJson.RefuseAsync(http, 409, ex.Message);
+        }
+        catch (StorageException ex)
+        {
+            await UiJson.RefuseAsync(http, ex.Status, ex.Message);
         }
         catch (StorageUnavailableException ex)
         {
-            await RefuseAsync(http, 503, ex.Message);
+            await UiJson.RefuseAsync(http, 503, ex.Message);
         }
     }
 
@@ -311,29 +280,30 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
                 migration.Stop();
                 break;
             case "POST":
-                if (await ReadAsync<MigrationInput>(http, MaxMigrationSize) is not { } input)
+                if (await UiJson.ReadAsync<MigrationInput>(http, MaxMigrationSize) is not { } input)
                     return;
                 try
                 {
-                    if (await migration.StartAsync(input) is { } reason)
+                    var reason = FindStore(input.Store) is { } store ? await migration.StartAsync(input, store) : "This store does not exist.";
+                    if (reason is not null)
                     {
-                        await RefuseAsync(http, 409, reason);
+                        await UiJson.RefuseAsync(http, 409, reason);
                         return;
                     }
                 }
                 catch (Exception ex) when (ex is StoreException or StorageUnavailableException)
                 {
-                    await RefuseAsync(http, 409, ex.Message);
+                    await UiJson.RefuseAsync(http, 409, ex.Message);
                     return;
                 }
 
                 break;
             default:
-                await RefuseAsync(http, 405, "This method is not supported here.");
+                await UiJson.RefuseMethodAsync(http);
                 return;
         }
 
-        await http.Response.WriteAsJsonAsync(migration.Current?.Describe() ?? new { state = "none" }, http.RequestAborted);
+        await UiJson.WriteAsync(http, migration.Current?.Describe() ?? new { state = "none" });
     }
 
     private async Task SendProblemsAsync(HttpContext http)
@@ -342,6 +312,9 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
         http.Response.Headers.ContentDisposition = "attachment; filename=\"not-copied.txt\"";
         await http.Response.WriteAsync(migration.Current?.ProblemList() ?? "", http.RequestAborted);
     }
+
+    /// <param name="name">Missing for the main store.</param>
+    private StoreScope? FindStore(string? name) => string.IsNullOrEmpty(name) ? StoreScope.Main : accounts.Current.FindStore(name);
 
     /// <summary>
     /// The cookie alone does not prove that the page sent a request. For a browser, all ports of one host are the same site,
@@ -371,42 +344,15 @@ internal sealed class UiEndpoint(StorageDispatcher dispatcher, StorageEngine sto
         Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.Host.Equals(host.Host, StringComparison.OrdinalIgnoreCase) &&
         uri.Port == (host.Port ?? (uri.Scheme.Equals("https", StringComparison.Ordinal) ? 443 : 80));
 
-    // Cookies are shared by all ports of a host. The port as the browser sees it keeps servers on one machine apart.
-    private static string CookieName(HttpRequest request) =>
-        "storage-ui-" + (request.Host.Port ?? (request.IsHttps ? 443 : 80)).ToString(CultureInfo.InvariantCulture);
-
-    private static string CookiePath(HttpRequest request) => request.PathBase.HasValue ? request.PathBase.Value! : "/";
-
-    /// <summary>Returns null after it has answered a body that cannot be read.</summary>
-    private static async Task<T?> ReadAsync<T>(HttpContext http, long maxSize = MaxBodySize) where T : class
-    {
-        if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
-            limit.MaxRequestBodySize = maxSize;
-        try
-        {
-            if (http.Request.HasJsonContentType() && await http.Request.ReadFromJsonAsync<T>(http.RequestAborted) is { } value)
-                return value;
-        }
-        catch (Exception ex) when (ex is JsonException or BadHttpRequestException)
-        {
-            // Answered below.
-        }
-
-        await RefuseAsync(http, 400, "The request could not be read.");
-        return null;
-    }
-
-    private static Task RefuseAsync(HttpContext http, int status, string message)
-    {
-        http.Response.StatusCode = status;
-        return http.Response.WriteAsJsonAsync(new { error = message }, http.RequestAborted);
-    }
-
-    private sealed record SignIn(string? Key, string? Account);
-
+    /// <param name="Store">Missing for the main store.</param>
     /// <param name="Container">Missing to find out whether the bucket can be used.</param>
     /// <param name="Bucket">Missing for the bucket of the settings.</param>
-    private sealed record BucketInput(string? Container, string? Bucket);
+    private sealed record BucketInput(string? Store, string? Container, string? Bucket);
 
-    private sealed record SasInput(string? Container, string? Blob, string? Permissions, int Hours);
+    /// <param name="Store">Missing for the main store.</param>
+    /// <param name="Container">Name of the container.</param>
+    /// <param name="Blob">Missing for the whole container.</param>
+    /// <param name="Permissions">Letters of the protocol.</param>
+    /// <param name="Hours">How long the link works.</param>
+    private sealed record SasInput(string? Store, string? Container, string? Blob, string? Permissions, int Hours);
 }

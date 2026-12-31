@@ -7,13 +7,16 @@ using FileBlobEmulator.Storage.Metadata;
 namespace FileBlobEmulator.Table;
 
 /// <param name="Id">Key of the entities.</param>
-/// <param name="Name">The spelling the table was created with. Lookups ignore case.</param>
+/// <param name="Key">Has the spelling the table was created with. Lookups ignore case.</param>
 /// <param name="Policies">Stored access policies.</param>
-internal sealed record TableRow(long Id, string Name, List<AccessPolicy> Policies)
+internal sealed record TableRow(long Id, ResourceKey Key, List<AccessPolicy> Policies)
 {
     public const string Columns = "id, label, acl";
 
-    public static TableRow Map(DbDataReader row) => new(row.GetInt64(0), row.GetString(1), AccessPolicies.Load(row.GetString(2)));
+    public string Name => Key.Name;
+
+    public static TableRow Map(DbDataReader row) =>
+        new(row.GetInt64(0), ResourceKey.Load(row.GetString(1)), AccessPolicies.Load(row.GetString(2)));
 }
 
 internal sealed record EntityRow(string PartitionKey, string RowKey, long Timestamp, Dictionary<string, EdmValue> Properties)
@@ -38,19 +41,23 @@ internal sealed record EntityRow(string PartitionKey, string RowKey, long Timest
 /// <summary>SQL for tables and entities. <see cref="EntityScan"/> reads many entities in order.</summary>
 internal static class TableRepository
 {
-    public static TableRow? FindTable(this Db db, string name) =>
-        db.First($"SELECT {TableRow.Columns} FROM tables WHERE name = ?1", TableRow.Map, db.TableKey(name));
+    public static TableRow? FindTable(this Db db, ResourceKey key) =>
+        db.First($"SELECT {TableRow.Columns} FROM tables WHERE name = ?1", TableRow.Map, db.TableKey(key.Stored));
 
-    public static TableRow GetTable(this Db db, string name) => db.FindTable(name) ??
+    public static TableRow GetTable(this Db db, ResourceKey key) => db.FindTable(key) ??
         throw new StorageException(404, "TableNotFound", "The table specified does not exist.");
 
-    /// <summary>Tables from a name on, which itself is included. Fetched only as far as the caller enumerates.</summary>
-    public static IEnumerable<TableRow> TablesFrom(this Db db, string name) => KeyOrder.Pages<TableRow>((last, size) => db.Query(
-        $"SELECT {TableRow.Columns} FROM tables WHERE name >= ?1 AND (?2 = 1 OR name > ?1) ORDER BY name LIMIT ?3",
-        TableRow.Map, db.TableKey(last?.Name ?? name), last is null ? 1L : 0L, (long)size));
+    /// <summary>Tables of a store from a name on, which itself is included. Fetched only as far as the caller enumerates.</summary>
+    public static IEnumerable<TableRow> TablesFrom(this Db db, StoreScope store, string name) => KeyOrder.Pages<TableRow>((last, size) => db.Query(
+            $"SELECT {TableRow.Columns} FROM tables WHERE name >= ?1 AND (?2 = 1 OR name > ?1) ORDER BY name LIMIT ?3",
+            TableRow.Map, db.TableKey(last?.Key.Stored ?? store.Prefix + name), last is null ? 1L : 0L, (long)size))
+        .TakeWhile(row => row.Key.Stored.StartsWith(store.Prefix, StringComparison.Ordinal)).Where(row => row.Key.Store == store);
 
-    public static void InsertTable(this WriteDb db, string name) =>
-        db.Execute("INSERT INTO tables(name, label, acl) VALUES(?1, ?2, ?3)", db.TableKey(name), name, AccessPolicies.Empty);
+    public static void InsertTable(this WriteDb db, ResourceKey key)
+    {
+        db.RequireStore(key.Store);
+        db.Execute("INSERT INTO tables(name, label, acl) VALUES(?1, ?2, ?3)", db.TableKey(key.Stored), key.Stored, AccessPolicies.Empty);
+    }
 
     public static void SaveTable(this WriteDb db, TableRow row) =>
         db.Execute("UPDATE tables SET acl = ?2 WHERE id = ?1", row.Id, AccessPolicies.Save(row.Policies));

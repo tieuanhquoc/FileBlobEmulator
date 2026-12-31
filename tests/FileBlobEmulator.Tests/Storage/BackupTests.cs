@@ -35,7 +35,7 @@ public sealed class BackupTests : IDisposable
         await SucceedsAsync(server, "check-backup", _backup);
         await server.StopAsync();
         var expected = BackupFiles.Rows(_backup);
-        Assert.Equal(14, expected.Select(row => row.Split(':')[0]).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(18, expected.Select(row => row.Split(':')[0]).Distinct(StringComparer.Ordinal).Count());
 
         // From the kind of store under test to files and back.
         await using var files = await EmulatorProcess.CreateAsync();
@@ -184,6 +184,24 @@ public sealed class BackupTests : IDisposable
         await SucceedsAsync(restored, "restore", _backup);
     }
 
+    /// <summary>The server refuses to start with such a store, so a restore must not make one.</summary>
+    [Fact]
+    public async Task A_backup_with_another_store_of_the_main_name_is_not_restored()
+    {
+        await using var server = await EmulatorProcess.StartAsync();
+        using (var admin = await Browser.SignedInAsync(server))
+            await admin.DoAsync(HttpMethod.Post, "stores", new { name = "secondstore" });
+        await SucceedsAsync(server, "backup", _backup);
+        await using var restored = await EmulatorProcess.CreateAsync();
+        restored.Settings["BLOB_ACCOUNT_NAME"] = "secondstore";
+        var (code, output) = await restored.RunCommandAsync("restore", _backup);
+        Assert.Equal(1, code);
+        Assert.Contains("'secondstore' is already the name of another store", output, StringComparison.Ordinal);
+        // The store is still empty.
+        restored.Settings["BLOB_ACCOUNT_NAME"] = TestAccount.Name;
+        await SucceedsAsync(restored, "restore", _backup);
+    }
+
     [Fact]
     public async Task Content_the_store_has_lost_is_named_and_everything_else_is_saved()
     {
@@ -311,6 +329,7 @@ public sealed class BackupTests : IDisposable
         await FillLakeAsync(server);
         await FillQueueAndTableAsync(server);
         await FillShareAsync(server);
+        await FillAccountsAsync(server);
         return server;
     }
 
@@ -378,8 +397,32 @@ public sealed class BackupTests : IDisposable
         await file.UploadRangeAsync(new HttpRange(100, 5), new MemoryStream("world"u8.ToArray()));
     }
 
+    private static async Task FillAccountsAsync(EmulatorProcess server)
+    {
+        using var admin = await Browser.SignedInAsync(server);
+        await admin.DoAsync(HttpMethod.Post, "stores", new { name = "secondstore" });
+        await admin.AddUserAsync(server, "person");
+        await admin.AllowAsync("person", "Writer", "box", "blob");
+        await admin.AddAppAsync(server, "robot", "Reader", "bo*", store: "secondstore");
+        var second = new BlobServiceClient(server.ConnectionStringFor("secondstore", "secondstore", TestAccount.Key), ClientDefaults.Apply(new BlobClientOptions()));
+        await (await second.CreateBlobContainerAsync("box")).Value.GetBlobClient("replaced").UploadAsync(BinaryData.FromString("in the other store"));
+    }
+
+    private static async Task CheckAccountsAsync(EmulatorProcess server)
+    {
+        using var person = await Browser.SignedInAsync(server, "person", People.Password);
+        Assert.Equal(System.Net.HttpStatusCode.OK, await person.StatusAsync(HttpMethod.Get, $"/api/blob/{TestAccount.Name}/box/replaced"));
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, await person.StatusAsync(HttpMethod.Get, "/api/blob/secondstore/box/replaced"));
+        using var admin = await Browser.SignedInAsync(server);
+        var robot = (await admin.DoAsync(HttpMethod.Get, "users")).EnumerateArray().Single(user => user.GetProperty("name").GetString() is "robot");
+        Assert.True(robot.GetProperty("keys")[0].GetProperty("isUsable").GetBoolean());
+        var second = new BlobServiceClient(server.ConnectionStringFor("secondstore", "secondstore", TestAccount.Key), ClientDefaults.Apply(new BlobClientOptions()));
+        Assert.Equal("in the other store", (await second.GetBlobContainerClient("box").GetBlobClient("replaced").DownloadContentAsync()).Value.Content.ToString());
+    }
+
     private static async Task CheckAsync(EmulatorProcess server)
     {
+        await CheckAccountsAsync(server);
         var box = Blobs(server).GetBlobContainerClient("box");
         Assert.Equal("long name", (await box.GetBlobClient(LongName).DownloadContentAsync()).Value.Content.ToString());
         await box.GetBlobClient("deleted").UndeleteAsync();

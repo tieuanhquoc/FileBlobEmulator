@@ -20,7 +20,7 @@ public sealed partial class BlobProtocol
         var after = DecodeMarker(request.Query("continuation"));
         var (container, entries) = await storage.Database.ReadAsync(db =>
         {
-            var row = db.GetContainer(request.Resource);
+            var row = db.GetContainer(request.Key);
             if (!GetPath(db, row, directory).IsDirectory)
                 throw PathConflict();
             return (row, db.Paths(row.Id, directory, recursive, after, Math.Min(limit + 1, KeyOrder.PageSize)).Take(limit + 1).ToList());
@@ -79,7 +79,7 @@ public sealed partial class BlobProtocol
         var retention = await RetentionAsync(request);
         var saved = await storage.Database.WriteAsync(db =>
         {
-            var container = db.GetContainer(request.Resource);
+            var container = db.GetContainer(request.Key);
             var row = GetPath(db, container, path);
             Lease.CheckRead(row.Lease, request.Header(LeaseIdHeader), "Blob", request.Now);
             Conditions.FromRequest(request).CheckWrite(row.ETag, row.LastModified, _ => false);
@@ -116,7 +116,7 @@ public sealed partial class BlobProtocol
         var retention = await RetentionAsync(request);
         var (entries, directories) = await storage.Database.WriteAsync(db =>
         {
-            var container = db.GetContainer(request.Resource);
+            var container = db.GetContainer(request.Key);
             var root = GetPath(db, container, path);
             if (root.IsDirectory)
                 RequireTreeToken(request);

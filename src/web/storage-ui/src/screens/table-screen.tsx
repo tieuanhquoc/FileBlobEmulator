@@ -9,7 +9,7 @@ import { Input } from "@/components/base/input/input";
 import { countOf, formatTime } from "@/lib/format";
 import { resourceKey } from "@/lib/resources";
 import { runAll } from "@/lib/run-all";
-import { useSession } from "@/lib/session-context";
+import { useRights, useSession } from "@/lib/session-context";
 import { showDone, showResult } from "@/lib/toast";
 import { useAddress } from "@/lib/use-address";
 import { useList } from "@/lib/use-list";
@@ -18,7 +18,7 @@ import { DeleteDialog } from "@/ui/delete-dialog";
 import { ErrorMessage, Message } from "@/ui/message";
 import { SelectionBar } from "@/ui/selection-bar";
 import { Body, Card, CardBar, TopBar } from "@/ui/top-bar";
-import { EntityDialog } from "./entity-dialog";
+import { EntityDialog, EntityView } from "./entity-dialog";
 
 const keyOf = ({ partitionKey, rowKey }: Entity) => JSON.stringify([partitionKey, rowKey]);
 const nameOf = ({ partitionKey, rowKey }: Entity) => `${partitionKey}, ${rowKey}`;
@@ -67,6 +67,7 @@ type OpenDialog = { kind: "add" } | { kind: "edit" | "delete"; entity: Entity } 
 
 export function TableScreen({ name }: { name: string }) {
     const { account } = useSession();
+    const { canWrite } = useRights("tables", name);
     const client = useQueryClient();
     const [parameters, show] = useAddress();
     const filter = parameters.get("filter") ?? "";
@@ -105,7 +106,7 @@ export function TableScreen({ name }: { name: string }) {
         showDone("Entity deleted");
     };
 
-    const addButton = (
+    const addButton = canWrite && (
         <Button size="sm" iconLeading={Plus} onPress={() => setDialog({ kind: "add" })}>
             Add entity
         </Button>
@@ -166,7 +167,7 @@ export function TableScreen({ name }: { name: string }) {
                             nameOf={nameOf}
                             onOpen={(entity) => setDialog({ kind: "edit", entity })}
                             selected={selected}
-                            onSelect={setSelected}
+                            onSelect={canWrite ? setSelected : undefined}
                             onMore={onMore}
                             isLoadingMore={isLoadingMore}
                         />
@@ -179,7 +180,8 @@ export function TableScreen({ name }: { name: string }) {
                 </Card>
             </Body>
             {dialog?.kind === "add" && <EntityDialog table={name} sample={rows[0]} onSaved={refresh} onClose={closeDialog} />}
-            {dialog?.kind === "edit" && (
+            {dialog?.kind === "edit" && !canWrite && <EntityView entity={dialog.entity} onClose={closeDialog} />}
+            {dialog?.kind === "edit" && canWrite && (
                 <EntityDialog
                     key={dialog.entity.etag}
                     table={name}

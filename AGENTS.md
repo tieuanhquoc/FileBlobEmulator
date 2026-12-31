@@ -22,6 +22,8 @@ The server is `src/services/FileBlobEmulator`. Every request takes the same way:
 | One port for all services, by host name or by path | `src/services/FileBlobEmulator/Hosting/Gateway.cs`, `src/services/FileBlobEmulator/Hosting/PathRouting.cs`, `src/services/FileBlobEmulator/Http/Mount.cs` |
 | Request pipeline, errors, batch bodies, conditions, CORS | `src/services/FileBlobEmulator/Http/` |
 | Account key, SAS, Entra token, permission checks | `src/services/FileBlobEmulator/Auth/` |
+| Stores, users, keys of apps, roles, passwords | `src/services/FileBlobEmulator/Auth/`: `Accounts.cs`, `AccountDirectory.cs`, `AccountRepository.cs`. API for the page in `Ui/AccountsApi.cs`, `Ui/SessionApi.cs`, `Ui/UiSessions.cs` |
+| Which store a name in the database belongs to | `src/services/FileBlobEmulator/Storage/Metadata/StoreScope.cs` |
 | Opening a store, `verify`, reading a store for a command | `src/services/FileBlobEmulator/Storage/` |
 | `backup`, `check-backup`, `restore` | `src/services/FileBlobEmulator/Storage/Backup/`, arguments in `Hosting/StoreCommands.cs` |
 | Content on disk and in S3, uploads, crash recovery of files | `src/services/FileBlobEmulator/Storage/Content/` |
@@ -86,6 +88,12 @@ CI runs CodeQL, a build where every warning is an error, the tests of the web pa
 - With `GATEWAY_ROUTING=path`, SDKs lose the prefix of an address in some places, and what is left is a valid address of a blob. Try every change there with all SDKs of `tests/clients`. File shares have no prefix for that reason.
 - With `GATEWAY_ROUTING=path`, the web page and stored content have the same origin. `PathRouting.Isolate` keeps stored pages from using the session.
 - An operation needs an entry in the operation table of its service. The SAS letters and object types there decide who may call it.
+- A container of another store has the name of the store before its own in the database, such as `kho2/invoices`. Names of the main store have none. Queries take a `ResourceKey` or `StoreScope` instead of a text, so that the store cannot be forgotten.
+- The name that a client signs with is the name of a store or of a key, and with `GATEWAY_ROUTING=path` it is the only thing that says which store is meant.
+- Rights are checked again when the body of a request has arrived, see `RecheckedBody`, because a client can take any time to send it. What is cached for a store has to depend on `CreationOf`, because a store can be deleted and created again with the same name.
+- `BLOB_ACCOUNT_KEY` encrypts the keys of apps in the database. Whoever changes it has to give the old one as `BLOB_ACCOUNT_KEY2` once.
+- All windows of a browser share one session. The web page sends the person it shows as `X-Page-User` with every request, and the server refuses it when somebody else is signed in. New ways to send requests need `pageUserHeader` too.
+- In the web page, what is the same in every store (users, keys, stores, the migration) belongs to `useServerClient`, everything else to the client of the open store. `lib/rights.ts` only hides buttons, the server decides.
 - Only `RequestAuthenticator` decides about access. For a request inside another one, such as a copy source or a part of a batch, pass it the outer `Grant` instead of skipping the check.
 - An `x-ms-` header that is not in `KnownHeaders.cs` or in the `Accepts` of its route is refused. Add one only together with the code that acts on it.
 - Resolve what a request is about before `RequestAuthenticator` checks it. `/account/name` means a blob in `$root`, see `StorageRequest.AddressRootBlob`.
@@ -96,6 +104,7 @@ CI runs CodeQL, a build where every warning is an error, the tests of the web pa
 - A table that refers to chunks has to be in `ChunkReferences.cs`. Otherwise content that is still in use can be deleted.
 - Every replacement and deletion of a blob goes through `BlobRetention`. Rows whose `snapshot` starts with `~` and a letter are kept ones, see `BlobKeys`.
 - Keys sort by UTF-8 bytes in every database. Use `Utf8Order` when comparing them in memory.
+- Some columns with keys are binary on database servers, such as `snapshot`. Pass values for them through `db.Key`, also constants.
 - SQL is written once in the form of SQLite (`?1`, `LIMIT`) and translated by `SqlDialect`. Quote names that are keywords somewhere, such as `"key"` and `"offset"`.
 - The function given to `WriteAsync` can run twice, because a rejected batch is repeated one change at a time. It must not have effects outside the database.
 - Do not rely on the number of changed rows that a driver reports for a batch, MySQL reports 0.

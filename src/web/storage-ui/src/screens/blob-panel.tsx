@@ -14,7 +14,7 @@ import type { FileStore } from "@/lib/file-store";
 import { formatSize, formatSizeWithBytes, formatTime } from "@/lib/format";
 import { canBeText, formatPairs, isMetadata, isTag, lastPart, parsePairs } from "@/lib/names";
 import { publicBlobUrl } from "@/lib/service-address";
-import { useSession } from "@/lib/session-context";
+import { useRights, useSession } from "@/lib/session-context";
 import { showDone, showProblem } from "@/lib/toast";
 import { CopyField } from "@/ui/copy-field";
 import { DeleteDialog } from "@/ui/delete-dialog";
@@ -78,7 +78,7 @@ function EditDialog({ container, blob, onClose }: { container: string; blob: Blo
     );
 }
 
-function Snapshots({ container, blob }: { container: string; blob: BlobDetails }) {
+function Snapshots({ container, blob, canTake }: { container: string; blob: BlobDetails; canTake: boolean }) {
     const { account } = useSession();
     const client = useQueryClient();
     const take = useMutation({
@@ -111,9 +111,11 @@ function Snapshots({ container, blob }: { container: string; blob: BlobDetails }
                     ))}
                 </ul>
             )}
-            <Button size="sm" color="secondary" iconLeading={Camera01} className="self-start" onPress={() => take.mutate()} isLoading={take.isPending} showTextWhileLoading>
-                Take snapshot
-            </Button>
+            {canTake && (
+                <Button size="sm" color="secondary" iconLeading={Camera01} className="self-start" onPress={() => take.mutate()} isLoading={take.isPending} showTextWhileLoading>
+                    Take snapshot
+                </Button>
+            )}
         </>
     );
 }
@@ -129,6 +131,7 @@ export function BlobPanel({ store, name, onClose }: { store: FileStore; name: st
     const container = store.name;
     const session = useSession();
     const { account } = session;
+    const { canWrite } = useRights("containers", container);
     const client = useQueryClient();
     const [dialog, setDialog] = useState<"edit" | "sas" | "delete">();
     const { data: blob, error } = useQuery({
@@ -157,7 +160,7 @@ export function BlobPanel({ store, name, onClose }: { store: FileStore; name: st
                     <Button size="sm" color="secondary" iconLeading={Link01} onPress={() => setDialog("sas")}>
                         SAS link
                     </Button>
-                    <ButtonUtility icon={Trash01} tooltip="Delete blob" className="ml-auto" onPress={() => setDialog("delete")} />
+                    {canWrite && <ButtonUtility icon={Trash01} tooltip="Delete blob" className="ml-auto" onPress={() => setDialog("delete")} />}
                 </>
             }
         >
@@ -208,12 +211,14 @@ export function BlobPanel({ store, name, onClose }: { store: FileStore; name: st
                         <Section title="Index tags">
                             <Pairs pairs={blob.tags} none="No tags." />
                         </Section>
-                        <Button size="sm" color="secondary" iconLeading={Edit01} className="self-start" onPress={() => setDialog("edit")}>
-                            Edit
-                        </Button>
+                        {canWrite && (
+                            <Button size="sm" color="secondary" iconLeading={Edit01} className="self-start" onPress={() => setDialog("edit")}>
+                                Edit
+                            </Button>
+                        )}
                     </Tabs.Panel>
                     <Tabs.Panel id="snapshots" className="flex flex-col gap-4">
-                        <Snapshots container={container} blob={blob} />
+                        <Snapshots container={container} blob={blob} canTake={canWrite} />
                     </Tabs.Panel>
                 </Tabs>
             )}

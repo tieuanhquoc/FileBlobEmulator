@@ -1,3 +1,4 @@
+using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
 using Microsoft.AspNetCore.Http.Features;
 
@@ -35,22 +36,22 @@ internal static class PathRouting
     // Microsoft.Azure.Storage 11 and what came before it name themselves alike for every service.
     private const string OldClients = "azure-storage";
 
-    public static Site Find(HttpRequest request, string target, string account)
+    public static Site Find(HttpRequest request, string target, AccountDirectory accounts)
     {
         var (path, query) = StorageRequest.SplitTarget(target);
         var isRead = HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method);
         // Every request of a storage client for the account itself has a query.
         if (Mount.Contains(PagePrefix, path) || (isRead && path is "" or "/" && query.Length == 0))
             return new Site(SiteKind.Page);
-        return FindService(target, request.Headers.Authorization.ToString(), account, ServiceKind.Blob);
+        return FindService(target, request.Headers.Authorization.ToString(), accounts, ServiceKind.Blob);
     }
 
     /// <summary>The service that an address belongs to.</summary>
     /// <param name="target">Path and query.</param>
     /// <param name="authorization">The header of the request, empty when there is none.</param>
-    /// <param name="account">The account of this server.</param>
+    /// <param name="accounts">The stores and keys of this server.</param>
     /// <param name="atRoot">What an address without a prefix means when its credentials do not say more.</param>
-    public static Site FindService(string target, string authorization, string account, ServiceKind atRoot)
+    public static Site FindService(string target, string authorization, AccountDirectory accounts, ServiceKind atRoot)
     {
         var (path, query) = StorageRequest.SplitTarget(target);
         foreach (var (prefix, kind) in Prefixes)
@@ -59,7 +60,7 @@ internal static class PathRouting
                 return new Site(SiteKind.Storage, kind, new Mount(prefix));
         }
 
-        return new Site(SiteKind.Storage, SignedService(query, authorization, account) ?? atRoot, new Mount(""));
+        return new Site(SiteKind.Storage, SignedService(query, authorization, accounts) ?? atRoot, new Mount(""));
     }
 
     public static string PrefixOf(ServiceKind kind) => Prefixes.FirstOrDefault(prefix => prefix.Kind == kind).Prefix ?? "";
@@ -68,15 +69,10 @@ internal static class PathRouting
     /// The service that the credentials are made for, or null when they do not say. It is only read here. A signature that
     /// does not fit is refused afterwards like any other.
     /// </summary>
-    private static ServiceKind? SignedService(string query, string authorization, string account)
+    private static ServiceKind? SignedService(string query, string authorization, AccountDirectory accounts)
     {
-        var name = authorization[(authorization.IndexOf(' ', StringComparison.Ordinal) + 1)..].Split(':')[0];
-        foreach (var kind in Enum.GetValues<ServiceKind>())
-        {
-            if (name.Equals(Mount.SigningName(account, kind), StringComparison.Ordinal))
-                return kind;
-        }
-
+        if (accounts.ReadSigningName(StorageRequest.SignedName(authorization))?.Service is { } signed)
+            return signed;
         var token = StorageRequest.ParseQuery(query).DistinctBy(pair => pair.Name, StringComparer.Ordinal).ToDictionary(pair => pair.Name, pair => pair.Value, StringComparer.Ordinal);
         if (!token.ContainsKey("sig"))
             return null;
@@ -105,17 +101,19 @@ internal static class PathRouting
     /// blob, which could be changed or deleted by mistake. The name of the client only ever leads to a refusal, never to
     /// another service.
     /// </summary>
-    public static void CheckClient(StorageRequest request)
+    public static void CheckClient(StorageRequest request, AccountDirectory accounts)
     {
         if (request.Mount is not { } mount)
             return;
+        // The name the client uses, which can be that of a key.
+        var account = accounts.ReadSigningName(StorageRequest.SignedName(request.Header("Authorization") ?? ""))?.Name ?? request.Account;
         foreach (var product in request.Http.Request.Headers.UserAgent.ToString().ToLowerInvariant().Split(' '))
         {
             var client = product.Split('/')[0];
-            if (client == OldClients && mount.Prefix.Length == 0 && !SaysService(request))
+            if (client == OldClients && mount.Prefix.Length == 0 && !SaysService(request, accounts))
             {
                 throw new StorageException(400, "InvalidUri",
-                    $"This client does not tell which service it is for. Give it the address of the gateway without a path and the account name '{request.Account}-blob', '{request.Account}-queue', '{request.Account}-table' or '{request.Account}-file', with the same key.");
+                    $"This client does not tell which service it is for. Give it the address of the gateway without a path and the account name '{account}-blob', '{account}-queue', '{account}-table' or '{account}-file', with the same key.");
             }
 
             if (!client.StartsWith("az", StringComparison.Ordinal) ||
@@ -123,16 +121,16 @@ internal static class PathRouting
                 continue;
             throw new StorageException(400, "InvalidUri",
                 $"This is a client for the {known.Kind.ToString().ToLowerInvariant()} service, but its request would reach the {request.Service.ToString().ToLowerInvariant()} service. " +
-                $"Give it the address of the gateway without a path and the account name '{Mount.SigningName(request.Account, known.Kind)}', with the same key.");
+                $"Give it the address of the gateway without a path and the account name '{Mount.SigningName(account, known.Kind)}', with the same key.");
         }
     }
 
     /// <summary>Whether the credentials name a service. Without any, a request can only read what is public.</summary>
-    private static bool SaysService(StorageRequest request)
+    private static bool SaysService(StorageRequest request, AccountDirectory accounts)
     {
         var (_, query) = StorageRequest.SplitTarget(request.Http.Features.GetRequiredFeature<IHttpRequestFeature>().RawTarget);
         var authorization = request.Http.Request.Headers.Authorization.ToString();
-        return (authorization.Length == 0 && !request.HasQuery("sig")) || SignedService(query, authorization, request.Account) is not null;
+        return (authorization.Length == 0 && !request.HasQuery("sig")) || SignedService(query, authorization, accounts) is not null;
     }
 
     /// <summary>Keeps stored content away from the web page, which has the same origin.</summary>

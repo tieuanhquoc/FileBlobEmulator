@@ -1,3 +1,5 @@
+import { checkSession } from "./query-client";
+
 export interface RunResult {
     done: number;
     failed: { name: string; error: unknown }[];
@@ -13,6 +15,7 @@ export async function runAll<T>(items: T[], nameOf: (item: T) => string, action:
                 await action(item);
                 result.done++;
             } catch (error) {
+                checkSession(error);
                 result.failed.push({ name: nameOf(item), error });
             }
         }

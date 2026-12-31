@@ -4,6 +4,7 @@ import { Button } from "@/components/base/buttons/button";
 import { ButtonUtility } from "@/components/base/buttons/button-utility";
 import { ProgressBarBase } from "@/components/base/progress-indicators/progress-indicators";
 import { countOf } from "@/lib/format";
+import { useSession } from "@/lib/session-context";
 import { useUploadQueue, useUploads } from "@/lib/upload-context";
 import type { Upload } from "@/lib/upload-queue";
 
@@ -11,12 +12,20 @@ const percent = ({ sent, file }: Upload) => (file.size ? Math.floor((sent / file
 
 function UploadRow({ upload }: { upload: Upload }) {
     const queue = useUploadQueue();
-    const { id, name, state, problem } = upload;
+    const { stores } = useSession();
+    const { id, name, state, problem, store } = upload;
+    // The files of every store are here, and this one does not have to be the one that is open.
+    const place = stores.length > 1 ? `${store.name} in ${store.account}` : store.name;
     return (
         <li className="flex flex-col gap-1.5 px-4 py-2.5">
             <div className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate text-sm font-medium text-secondary" title={name}>
-                    {name}
+                <span className="min-w-0 flex-1 text-sm">
+                    <span className="block truncate font-medium text-secondary" title={name}>
+                        {name}
+                    </span>
+                    <span className="block truncate text-xs text-tertiary" title={place}>
+                        to {place}
+                    </span>
                 </span>
                 <span className="text-xs text-tertiary tabular-nums">{state === "sending" ? `${percent(upload)}%` : state === "waiting" ? "Waiting" : ""}</span>
                 <ButtonUtility size="xs" color="tertiary" icon={X} aria-label={`Cancel ${name}`} onPress={() => queue.cancel(id)} />

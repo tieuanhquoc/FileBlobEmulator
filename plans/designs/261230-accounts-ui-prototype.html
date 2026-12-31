@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stores and permissions (prototype)</title>
+<style>
+:root{--bg:#fafafa;--card:#fff;--line:#e9eaeb;--line2:#d5d7da;--text:#181d27;--mid:#535862;--soft:#717680;--brand:#7f56d9;--brand-soft:#f4ebff;--red:#d92d20;--red-soft:#fef3f2;--green:#079455;--green-soft:#ecfdf3;--amber:#b54708;--amber-soft:#fffaeb;--hover:#f5f5f5}
+:root.dark{--bg:#13161b;--card:#0c0e12;--line:#22262f;--line2:#373a41;--text:#f7f7f7;--mid:#94979c;--soft:#85888e;--brand:#9e77ed;--brand-soft:#2c1c5f;--red:#f97066;--red-soft:#3a1512;--green:#47cd89;--green-soft:#0b3323;--amber:#fdb022;--amber-soft:#36220c;--hover:#22262f}
+*{box-sizing:border-box}
+body{margin:0;font:14px/20px Inter,-apple-system,"Segoe UI",sans-serif;color:var(--text);background:var(--bg);height:100vh;display:flex}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+[hidden]{display:none!important}
+aside{width:260px;flex:none;background:var(--card);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px}
+.account{display:flex;align-items:center;gap:10px;font-weight:600;padding:6px;border:0;background:none;text-align:left;border-radius:8px}
+.account:hover{background:var(--hover)}
+.logo{width:32px;height:32px;border-radius:8px;background:var(--brand);color:#fff;display:grid;place-items:center}
+aside h2{font-size:12px;color:var(--soft);margin:18px 8px 4px}
+.nav{display:flex;align-items:center;gap:10px;padding:8px;border-radius:6px;font-weight:600;color:var(--mid)}
+.nav.on{background:var(--hover);color:var(--text)}
+.nav .run{margin-left:auto;width:8px;height:8px;border-radius:9px;background:var(--brand);animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.25}}
+.foot{margin-top:auto;border-top:1px solid var(--line);margin-inline:-12px;padding:12px 12px 0}
+.where{font-size:12px;color:var(--mid);padding:8px}
+main{flex:1;min-width:0;display:flex;flex-direction:column;padding:16px 20px 20px;gap:12px}
+h1{font-size:18px;line-height:36px;margin:0}
+.card{flex:1;min-height:0;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px}
+.inner{max-width:720px;padding:24px;display:flex;flex-direction:column;gap:28px}
+h3{font-size:16px;line-height:24px;margin:0}
+p{margin:4px 0 0;color:var(--mid)}
+.kinds{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}
+.kind{text-align:left;background:var(--card);border:1px solid var(--line2);border-radius:10px;padding:12px 14px}
+.kind b{display:block}.kind span{color:var(--mid);font-size:13px}
+.kind[aria-checked=true]{border-color:var(--brand);box-shadow:0 0 0 1px var(--brand);background:var(--brand-soft)}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}
+.wide{grid-column:1/-1}
+label.f{display:block;font-weight:500}
+input[type=text],input[type=password]{display:block;width:100%;margin-top:6px;padding:7px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--card);font-weight:400}
+.hint{font-size:13px;color:var(--mid);font-weight:400;margin-top:6px;display:block}
+.bad input{border-color:var(--red)}.bad .hint{color:var(--red)}
+.opts{display:flex;flex-direction:column;gap:12px;margin-top:14px}
+.opt{display:flex;gap:10px;align-items:flex-start}
+.opt input{width:16px;height:16px;margin:2px 0 0;accent-color:var(--brand);flex:none}
+.opt b{font-weight:500;display:block}.opt span span{color:var(--mid);font-size:13px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.btn{border:1px solid var(--line2);background:var(--card);border-radius:8px;padding:7px 13px;font-weight:600;box-shadow:0 1px 2px #0a0d120d}
+.btn:hover{background:var(--hover)}
+.btn.main{background:var(--brand);border-color:var(--brand);color:#fff}.btn.main:hover{filter:brightness(.93)}
+.btn.stop{color:var(--red);border-color:var(--red)}
+.btn:disabled{opacity:.5;cursor:default}
+.note{border-radius:10px;padding:12px 14px;background:var(--amber-soft);color:var(--amber)}
+.note.err{background:var(--red-soft);color:var(--red)}.note.ok{background:var(--green-soft);color:var(--green)}
+.note b{display:block}
+.from{font-family:ui-monospace,Menlo,monospace;font-size:13px;overflow-wrap:anywhere}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:10px}
+.stats div{padding:12px 14px;border-left:1px solid var(--line)}.stats div:first-child{border-left:0}
+.stats b{display:block;font-size:20px;line-height:28px;font-variant-numeric:tabular-nums}.stats span{color:var(--mid);font-size:13px}
+.bar{height:8px;border-radius:9px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--brand);width:0;transition:width .2s}
+.between{display:flex;justify-content:space-between;gap:12px;color:var(--mid);font-variant-numeric:tabular-nums}
+ul.items{list-style:none;margin:12px 0 0;padding:0;border:1px solid var(--line);border-radius:10px}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:10px;margin-top:12px}
+table{border-collapse:collapse;width:100%;min-width:620px}th{text-align:left;font-size:12px;color:var(--soft);background:var(--bg)}
+th,td{padding:8px 10px;border-top:1px solid var(--line);vertical-align:top}thead th{border-top:0}
+td input[type=text]{margin:0;padding:5px 8px}td input[type=checkbox],th input{accent-color:var(--brand);width:16px;height:16px;margin:6px 0 0}
+td b{font-weight:500;display:block}td small{color:var(--mid);font-size:13px}td small.bad{color:var(--red)}tr.off td:not(:first-child){opacity:.45}
+.to{display:flex;width:100%;align-items:center;gap:8px;text-align:left;border:1px solid var(--line2);border-radius:8px;background:var(--card);padding:6px 10px;overflow-wrap:anywhere}
+.to:hover{background:var(--hover)}.to i{margin-left:auto;font-style:normal;color:var(--brand);font-weight:600;font-size:13px}
+small.bad{color:var(--red);font-size:13px}
+dialog{width:min(460px,calc(100vw - 24px));border:0;border-radius:14px;padding:24px;background:var(--card);color:var(--text);box-shadow:0 20px 40px #0004}
+dialog::backdrop{background:#0a0d12b3}
+dialog form{display:flex;flex-direction:column;gap:14px}dialog form>p{margin-top:-10px}
+.browse{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+#crumbs{display:flex;flex-wrap:wrap;gap:6px;padding:9px 12px;border-bottom:1px solid var(--line)}
+#crumbs button{border:0;background:none;padding:0;color:var(--mid);font-weight:500}#crumbs button:hover{color:var(--text)}#crumbs b{font-weight:600}
+#dirs{list-style:none;margin:0;padding:4px;height:210px;overflow:auto}
+#dirs button{width:100%;text-align:left;border:0;background:none;border-radius:6px;padding:7px 9px;font-weight:500}#dirs button:hover{background:var(--hover)}
+#dirs small{color:var(--mid);margin-left:6px}#dirs p{padding:6px 9px;margin:0}
+.new{display:flex;gap:8px;padding:8px;border-top:1px solid var(--line)}.new input{margin:0!important}.new .btn{white-space:nowrap}
+.end{justify-content:flex-end}
+.items li{padding:10px 14px;border-top:1px solid var(--line);overflow-wrap:anywhere}.items li:first-child{border-top:0}
+.items b{font-weight:500;display:block}.items span{color:var(--mid);font-size:13px}
+#demo{position:fixed;right:12px;bottom:12px;background:#181d27;color:#fff;border-radius:10px;padding:6px 8px;display:flex;gap:4px;align-items:center;font-size:12px;flex-wrap:wrap}
+#demo button{border:0;background:#373a41;border-radius:6px;padding:3px 8px;color:#fff}
+@media(max-width:800px){aside{display:none}main{padding:12px}.kinds,.fields{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}.stats div:nth-child(3){border-left:0}.inner{padding:16px;padding-bottom:90px}}
+
+.nav{border:0;background:none;width:100%;text-align:left}.nav:hover{background:var(--hover)}.nav small{margin-left:auto;color:var(--soft);font-weight:500}
+.store{font-size:12px;font-weight:600;color:var(--soft)}select{display:block;width:100%;font:inherit;font-weight:500;color:var(--text);margin-top:6px;padding:7px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--card)}.store select{font-size:14px;font-weight:600}
+.link{border:0;background:none;padding:0;color:var(--mid);font-weight:600}.link:hover{color:var(--text);text-decoration:underline}.strong{color:var(--text)}
+.top{color:var(--text);align-items:flex-start}.top p{margin:-4px 0 0}
+.card>table td:first-child,.card>table th:first-child{padding-left:20px}th,td{padding:10px;vertical-align:middle}td.r{text-align:right;white-space:nowrap}tr.go{cursor:pointer}tr.go:hover{background:var(--hover)}td b{display:inline}
+.btn.sm{padding:3px 9px;font-size:13px}.inner.big{max-width:900px}.empty{padding:48px 20px;text-align:center;color:var(--mid)}
+.badge{display:inline-block;border:1px solid var(--line2);border-radius:99px;padding:0 8px;font-size:12px;font-weight:500;line-height:20px;color:var(--mid)}.badge.writer{background:var(--brand-soft);color:var(--brand);border-color:transparent}.badge.manager{background:var(--amber-soft);color:var(--amber);border-color:transparent}.badge.admin{background:var(--brand);color:#fff;border-color:transparent}.badge.none{color:var(--red);border-color:var(--red)}
+section>.between{align-items:center}section>.between .btn{white-space:nowrap}.line{padding:2px 0}.note.plain{background:var(--hover);color:var(--mid)}.copy{display:flex;gap:8px;margin-top:6px}.copy input{margin:0!important;font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.gate{flex:1;display:grid;place-items:center;padding:16px}.gatebox{width:min(380px,100%);display:flex;flex-direction:column;gap:16px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:var(--hover);border-radius:8px;padding:3px}.seg button{border:0;background:none;border-radius:6px;padding:5px;font-weight:600;color:var(--mid)}.seg [aria-checked=true]{background:var(--card);color:var(--text);box-shadow:0 1px 2px #0002}
+#toast{position:fixed;left:50%;bottom:60px;transform:translateX(-50%);background:var(--text);color:var(--bg);border-radius:8px;padding:8px 14px;font-weight:500;z-index:9}
+.items li.between{color:var(--text)}
+@media(max-width:800px){body{flex-direction:column;height:auto;min-height:100vh}aside{display:flex;width:auto;border-right:0;border-bottom:1px solid var(--line)}.foot{margin-top:12px}.card{overflow-x:auto;margin-bottom:80px}.top{flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<div id="signin" class="gate" hidden>
+  <form class="gatebox" id="signform">
+    <span class="logo">▤</span><h3>Sign in to storage</h3>
+    <div class="seg" role="radiogroup" aria-label="Sign in with"><button type="button" role="radio" aria-checked="true" data-way="user">Name and password</button><button type="button" role="radio" aria-checked="false" data-way="key">Account key</button></div>
+    <div id="byuser"><label class="f">Name<input type="text" id="who" autocomplete="off" value="ketoan"><span class="hint">In this prototype: admin, ketoan or sep, with any password.</span></label><label class="f" style="margin-top:14px">Password<input type="password" autocomplete="off"></label></div>
+    <label class="f" id="bykey" hidden>Account key or connection string<input type="password" autocomplete="off"><span class="hint">The key from the settings of the server always has all rights.</span></label>
+    <button class="btn main">Sign in</button><small class="bad" id="signerr" role="alert"></small>
+  </form>
+</div>
+<aside aria-label="Storage" id="side"></aside>
+<main id="main"></main>
+<dialog id="dlg" aria-labelledby="dt"><form method="dialog" id="df" novalidate></form></dialog>
+<div id="demo">Prototype, signed in as: <button data-as="admin">Admin</button><button data-as="ketoan">ketoan</button><button data-as="sep">sep</button><button data-as="">Sign-in page</button></div>
+<script>
+const $ = id => document.getElementById(id), esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const ROLES = { Reader: "List and download", Writer: "Also upload, change and delete files, messages and entities", Manager: "Also create and delete containers, public access and policies" };
+const SERVICES = { "*": "Everything", blob: "Containers", file: "File shares", queue: "Queues", table: "Tables" };
+const stores = [
+  { name: "blob1", main: true, blob: { invoices: 4210, avatars: 980, "project-a-docs": 312, "project-a-images": 2044 }, file: { reports: 86 }, queue: { mail: 14 }, table: { Orders: 3400 }, size: "7.4 GB" },
+  { name: "kho2", blob: { invoices: 57, backups: 12 }, file: {}, queue: {}, table: {}, size: "0.6 GB" }];
+const users = [
+  { name: "admin", kind: "Person", admin: true, on: true, seen: "Now", rights: [], keys: [] },
+  { name: "ketoan", kind: "Person", on: true, seen: "2 hours ago", rights: [["blob1", "blob", "invoices", "Writer"], ["blob1", "file", "reports", "Reader"], ["kho2", "*", "*", "Manager"]], keys: [{ name: "ketoanpc", store: "blob1", made: "12 Dec 2026" }] },
+  { name: "sep", kind: "Person", on: true, seen: "Yesterday", rights: [["blob1", "*", "*", "Reader"]], keys: [] },
+  { name: "appweb", kind: "App", on: true, seen: "1 minute ago", rights: [["blob1", "blob", "project-a-*", "Manager"], ["blob1", "queue", "mail", "Writer"]], keys: [{ name: "appweb1", store: "blob1", made: "3 Nov 2026" }, { name: "appweb2", store: "blob1", made: "20 Dec 2026" }] },
+  { name: "oldapp", kind: "App", on: false, seen: "3 months ago", rights: [["blob1", "table", "Orders", "Reader"]], keys: [{ name: "oldapp", store: "blob1", made: "1 Aug 2026" }] }];
+let me = null, store = "blob1", page = "blob", open = null, toastTimer;
+const user = n => users.find(u => u.name === n), st = n => stores.find(s => s.name === n);
+const fits = (p, n) => p === "*" || p === n || (p.endsWith("*") && n.startsWith(p.slice(0, -1)));
+const order = ["Reader", "Writer", "Manager"];
+function role(u, s, svc, n) { if (u.admin) return "Manager"; return u.rights.filter(r => r[0] === s && (r[1] === "*" || r[1] === svc) && fits(r[2], n)).map(r => r[3]).sort((a, b) => order.indexOf(b) - order.indexOf(a))[0]; }
+const seen = (u, s, svc) => Object.entries(st(s)[svc]).map(([n, c]) => ({ n, c, role: role(u, s, svc, n) })).filter(i => i.role);
+const myStores = u => stores.filter(s => u.admin || u.rights.some(r => r[0] === s.name));
+const canCreate = (u, s, svc) => u.admin || u.rights.some(r => r[0] === s && (r[1] === "*" || r[1] === svc) && r[2].endsWith("*") && r[3] === "Manager");
+const what = r => r[1] === "*" && r[2] === "*" ? "The whole store" : r[2] === "*" ? "All " + SERVICES[r[1]].toLowerCase() : (r[1] === "*" ? "Everything" : SERVICES[r[1]]) + (r[2].endsWith("*") ? " that start with " : " / ") + r[2].replace(/\*$/, "");
+const badge = (t, c = "") => `<span class="badge ${c}">${esc(t)}</span>`, rbadge = r => badge(r, r.toLowerCase());
+
+function side() {
+  const nav = (id, icon, text) => `<button class="nav ${page === id ? "on" : ""}" data-page="${id}">${icon} ${text}</button>`;
+  const group = ([k, title]) => { const l = seen(me, store, k); return l.length || canCreate(me, store, k) ? nav(k, "▢", `${title}<small>${l.length}</small>`) : ""; };
+  $("side").innerHTML = `<label class="store">Store<select id="store">${myStores(me).map(s => `<option ${s.name === store ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></label>
+  <h2>Data</h2>${[["blob", "Containers"], ["file", "File shares"], ["queue", "Queues"], ["table", "Tables"]].map(group).join("")}
+  ${me.admin ? `<h2>Administration</h2>${nav("users", "◉", "Users and apps")}${nav("stores", "▤", "Stores")}${nav("migrate", "⇄", "Migrate")}` : ""}
+  <div class="foot">${nav("me", "⚿", me.admin ? "My account" : "My access and keys")}<div class="where">Signed in as <b>${esc(me.name)}</b> · <button class="link" id="out">Sign out</button> · <button class="link" id="theme">Theme</button></div></div>`;
+  $("store").onchange = e => { store = e.target.value; if (["blob", "file", "queue", "table"].includes(page) === false) page = "blob"; draw(); };
+  $("side").querySelectorAll("[data-page]").forEach(b => b.onclick = () => { page = b.dataset.page; open = null; draw(); });
+  $("out").onclick = () => as(""); $("theme").onclick = () => document.documentElement.classList.toggle("dark");
+}
+const frame = (title, right, html, sub = "") => $("main").innerHTML = `<div class="between top"><div><h1>${title}</h1>${sub}</div><div class="row">${right}</div></div><div class="card">${html}</div>`;
+const rows = (heads, list, empty) => list.length ? `<table><thead><tr>${heads.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${list.join("")}</tbody></table>` : `<div class="empty">${empty}</div>`;
+const act = (sel, f) => document.querySelectorAll(sel).forEach(b => b.onclick = e => { e.stopPropagation(); f(b.dataset, b); });
+
+function data() {
+  const one = { blob: "container", file: "file share", queue: "queue", table: "table" }[page], unit = { blob: "blobs", file: "files", queue: "messages", table: "entities" }[page], list = seen(me, store, page);
+  frame(SERVICES[page], canCreate(me, store, page) ? `<button class="btn main" id="make">New ${one}</button>` : "", rows(["Name", unit[0].toUpperCase() + unit.slice(1), "Your role", ""], list.map(i => `<tr><td><b>${esc(i.n)}</b></td><td>${i.c.toLocaleString("en")}</td><td>${rbadge(i.role)}</td><td class="r">${i.role === "Reader" ? "" : `<button class="btn sm" data-up="${esc(i.n)}">${page === "queue" ? "Add message" : page === "table" ? "Add entity" : "Upload"}</button>`} ${me.admin ? `<button class="btn sm" data-who="${esc(i.n)}">Who has access</button>` : ""} ${i.role === "Manager" ? `<button class="btn sm stop" data-del="${esc(i.n)}">Delete</button>` : ""}</td></tr>`), `You have no ${unit === "blobs" ? "containers" : SERVICES[page].toLowerCase()} here.`), `<p>In store ${esc(store)}</p>`);
+  act("[data-up]", () => toast("Uploading is not part of this prototype"));
+  act("[data-del]", d => confirmDelete(`Delete ${d.del}?`, "Everything in it is deleted.", d.del, () => { delete st(store)[page][d.del]; draw(); }));
+  act("[data-who]", d => { const l = users.map(u => [u, role(u, store, page, d.who)]).filter(x => x[1]); dialog(`Who has access to ${esc(d.who)}`, `<ul class="items">${l.map(([u, r]) => `<li class="between"><b>${esc(u.name)}${u.on ? "" : " (turned off)"}</b>${u.admin ? badge("Server admin", "admin") : rbadge(r)}</li>`).join("")}</ul><p>The key from the settings of the server opens everything.</p>`, null, null); });
+  if ($("make")) $("make").onclick = () => dialog(`New ${one}`, `<label class="f">Name<input type="text" id="n"></label>`, "Create", () => { const n = $("n").value.trim(); if (!/^[A-Za-z0-9](-?[A-Za-z0-9]){2,62}$/.test(n)) return "Use 3 to 63 letters, digits and single hyphens."; if (role(me, store, page, n) !== "Manager") return "Your role does not cover this name."; if (n in st(store)[page]) return "This name is taken."; st(store)[page][n] = 0; });
+}
+function usersPage() {
+  if (open) return userPage(user(open));
+  frame("Users and apps", `<button class="btn" id="app">New app</button><button class="btn main" id="person">New user</button>`, rows(["Name", "Type", "Access", "Keys", "Last used"], users.map(u => `<tr class="go" data-open="${esc(u.name)}" ><td><button class="link strong">${esc(u.name)}</button>${u.on ? "" : " " + badge("Turned off")}</td><td>${u.kind}</td><td>${u.admin ? badge("Server admin", "admin") : u.rights.length ? u.rights.map(r => `<div class="line">${rbadge(r[3])} ${esc(r[0])}: ${esc(what(r))}</div>`).join("") : badge("No access", "none")}</td><td>${u.keys.length}</td><td>${u.seen}</td></tr>`)));
+  act("[data-open]", d => { open = d.open; draw(); });
+  const make = kind => dialog(kind === "Person" ? "New user" : "New app", `<p>${kind === "Person" ? "Signs in to this page with a name and a password." : "Has only keys and cannot sign in to this page."}</p><label class="f">Name<input type="text" id="n" autocomplete="off"><span class="hint">3 to 24 small letters and digits.</span></label>${kind === "Person" ? `<label class="f">First password<input type="password" id="pw" autocomplete="new-password"><span class="hint">At least 10 characters. It has to be changed at the first sign-in.</span></label><label class="opt"><input type="checkbox" id="adm"><span><b>Server admin</b><span>Every store, users, permissions and Migrate.</span></span></label>` : ""}`, "Create", () => { const n = $("n").value.trim(); if (!/^[a-z0-9]{3,24}$/.test(n)) return "Use 3 to 24 small letters and digits."; if (user(n) || st(n)) return "This name is taken."; if (kind === "Person" && $("pw").value.length < 10) return "The password needs 10 characters."; users.push({ name: n, kind, on: true, admin: kind === "Person" && $("adm").checked, seen: "Never", rights: [], keys: [] }); open = n; });
+  $("person").onclick = () => make("Person"); $("app").onclick = () => make("App");
+}
+function userPage(u) {
+  frame(`<button class="link" id="back">Users and apps</button> › ${esc(u.name)}`, u.name === me.name ? "" : `<button class="btn" id="flip">${u.on ? "Turn off" : "Turn on"}</button>${u.kind === "Person" ? `<button class="btn" id="reset">New password</button>` : ""}<button class="btn stop" id="gone">Delete</button>`, `<div class="inner big">${u.on ? "" : `<div class="note"><b>Turned off</b>Its keys and sessions do not work until it is turned on again.</div>`}${access(u, true)}${keys(u)}</div>`);
+  $("back").onclick = () => { open = null; draw(); }; wire(u);
+  if ($("flip")) $("flip").onclick = () => { u.on = !u.on; draw(); toast(u.on ? "Turned on" : "Turned off. Open sessions ended at once"); };
+  if ($("reset")) $("reset").onclick = () => dialog("New password", `<label class="f">Password for ${esc(u.name)}<input type="password" id="pw" autocomplete="new-password"></label>`, "Save", () => $("pw").value.length < 10 ? "The password needs 10 characters." : void toast("Password saved. Open sessions ended"));
+  if ($("gone")) $("gone").onclick = () => confirmDelete(`Delete ${u.name}?`, `Its ${u.keys.length} keys stop working at once. Data stays.`, u.name, () => { users.splice(users.indexOf(u), 1); open = null; draw(); });
+}
+const access = (u, edit) => `<section><div class="between"><div><h3>Access</h3><p>${u.admin ? "" : "Whatever is not listed here is refused."}</p></div>${edit && !u.admin ? `<button class="btn" id="grant">Add access</button>` : ""}</div>${u.admin ? `<div class="note ok"><b>Server admin</b>Has every right in every store.</div>` : `<div class="scroll">${rows(["Store", "What", "Role", ""], u.rights.map((r, i) => `<tr><td>${esc(r[0])}</td><td><b>${esc(what(r))}</b></td><td>${rbadge(r[3])}<br><small>${ROLES[r[3]]}</small></td><td class="r">${edit ? `<button class="btn sm" data-edit="${i}">Change</button> <button class="btn sm stop" data-drop="${i}">Remove</button>` : ""}</td></tr>`), "No access yet.")}</div>`}</section>`;
+const keys = u => `<section><div class="between"><div><h3>Keys for apps</h3><p>Every key has the access of ${esc(u.name)}. Its name is the AccountName.</p></div><button class="btn" id="newkey">New key</button></div><div class="scroll">${rows(["Name", "Store", "Created", ""], u.keys.map((k, i) => `<tr><td><b>${esc(k.name)}</b></td><td>${esc(k.store)}</td><td>${k.made}</td><td class="r"><button class="btn sm stop" data-revoke="${i}">Revoke</button></td></tr>`), "No keys yet.")}</div></section>`;
+function wire(u) {
+  if ($("grant")) $("grant").onclick = () => grant(u); act("[data-edit]", d => grant(u, +d.edit));
+  act("[data-drop]", d => { u.rights.splice(+d.drop, 1); draw(); toast("Removed. It counts at once"); });
+  act("[data-revoke]", d => { const k = u.keys[+d.revoke]; confirmDelete(`Revoke ${k.name}?`, "Apps that use it are refused at once. This cannot be undone.", k.name, () => { u.keys.splice(+d.revoke, 1); draw(); }); });
+  $("newkey").onclick = () => {
+    const mine = myStores(u); if (!mine.length) return toast("Add access first");
+    dialog("New key", `<label class="f">Name<input type="text" id="n" autocomplete="off"><span class="hint">Apps use it as AccountName. 3 to 24 small letters and digits.</span></label><label class="f">Store<select id="s">${mine.map(s => `<option>${esc(s.name)}</option>`).join("")}</select></label>`, "Create key", () => {
+      const n = $("n").value.trim(), s = $("s").value; if (!/^[a-z0-9]{3,24}$/.test(n)) return "Use 3 to 24 small letters and digits."; if (st(n) || users.some(o => o.keys.some(k => k.name === n))) return "This name is taken.";
+      u.keys.push({ name: n, store: s, made: "Today" }); draw(); const v = "EXAMPLE" + "x".repeat(32) + "==", h = "https://storage.example.com";
+      const f = (t, x) => `<label class="f">${t}<div class="copy"><input type="text" readonly value="${esc(x)}"><button type="button" class="btn sm" data-copy>Copy</button></div></label>`;
+      dialog(`Key ${esc(n)}`, `<div class="note"><b>Copy it now</b>The key is shown only once.</div>${f("Blobs, queues and tables", `DefaultEndpointsProtocol=https;AccountName=${n};AccountKey=${v};BlobEndpoint=${h};QueueEndpoint=${h}/_queue;TableEndpoint=${h}/_table;`)}${f("File shares", `DefaultEndpointsProtocol=https;AccountName=${n}-file;AccountKey=${v};FileEndpoint=${h};`)}${f("Key alone", v)}`, null, null);
+      act("[data-copy]", (d, b) => { const i = b.previousElementSibling; i.select(); navigator.clipboard?.writeText(i.value).catch(() => {}); b.textContent = "Copied"; }); return true;
+    });
+  };
+}
+function grant(u, at) {
+  const r = at === undefined ? ["blob1", "blob", "", "Reader"] : u.rights[at], mode = r[2] === "*" ? "all" : r[2].endsWith("*") ? "start" : "one";
+  const o = (l, v) => l.map(([k, t]) => `<option value="${k}" ${k === v ? "selected" : ""}>${esc(t)}</option>`).join("");
+  dialog(at === undefined ? `Add access for ${esc(u.name)}` : "Change access", `<div class="fields" style="margin:0"><label class="f">Store<select id="s">${o(stores.map(s => [s.name, s.name]), r[0])}</select></label><label class="f">Service<select id="v">${o(Object.entries(SERVICES), r[1])}</select></label><label class="f">Which<select id="m">${o([["one", "One name"], ["start", "Names that start with"], ["all", "All"]], mode)}</select></label><label class="f" id="nb">Name<input type="text" id="n" list="known" autocomplete="off" value="${esc(r[2].replace(/\*$/, ""))}"></label><datalist id="known"></datalist></div>
+  <div class="opts" role="radiogroup" aria-label="Role">${Object.entries(ROLES).map(([k, t]) => `<label class="opt"><input type="radio" name="role" value="${k}" ${k === r[3] ? "checked" : ""}><span><b>${k}</b><span>${t}</span></span></label>`).join("")}</div><div class="note plain" id="sum"></div>`, at === undefined ? "Add access" : "Save", () => {
+    const n = $("n").value.trim(), m = $("m").value; if (m !== "all" && !n) return "Enter a name.";
+    const next = [$("s").value, $("v").value, m === "all" ? "*" : m === "start" ? n + "*" : n, document.querySelector("[name=role]:checked").value];
+    if (at === undefined) u.rights.push(next); else u.rights[at] = next; toast("Saved. It counts at once");
+  });
+  const upd = () => { const s = st($("s").value), v = $("v").value, m = $("m").value, n = $("n").value.trim(), l = (v === "*" ? ["blob", "file", "queue", "table"] : [v]).flatMap(k => Object.keys(s[k])); $("nb").hidden = m === "all"; $("known").innerHTML = [...new Set(l)].map(x => `<option>${esc(x)}</option>`).join(""); const hit = l.filter(x => fits(m === "all" ? "*" : m === "start" ? n + "*" : n, x)); $("sum").textContent = m !== "all" && !n ? "Enter a name to see what it covers." : hit.length ? "Covers now: " + hit.join(", ") + (m === "one" ? "" : ". Later ones with a fitting name too.") : "Nothing with this name exists yet. The access counts once it does."; };
+  ["s", "v", "m", "n"].forEach(i => $(i).oninput = upd); upd();
+}
+function storesPage() {
+  frame("Stores", `<button class="btn main" id="make">New store</button>`, rows(["Name", "Containers", "File shares", "Queues", "Tables", "Size", ""], stores.map(s => { const c = k => Object.keys(s[k]).length, full = ["blob", "file", "queue", "table"].some(c); return `<tr><td><b>${esc(s.name)}</b>${s.main ? " " + badge("Main") : ""}</td><td>${c("blob")}</td><td>${c("file")}</td><td>${c("queue")}</td><td>${c("table")}</td><td>${s.size}</td><td class="r"><button class="btn sm" data-see="${esc(s.name)}">Open</button> ${s.main ? "" : `<button class="btn sm stop" data-del="${esc(s.name)}" ${full ? 'disabled title="Only an empty store can be deleted"' : ""}>Delete</button>`}</td></tr>`; })), "<p>Data of one store is never visible in another. Both can have a container with the same name.</p>");
+  act("[data-see]", d => { store = d.see; page = "blob"; draw(); });
+  act("[data-del]", d => confirmDelete(`Delete ${d.del}?`, "The store is empty. Access and keys for it are removed.", d.del, () => { stores.splice(stores.indexOf(st(d.del)), 1); users.forEach(u => { u.rights = u.rights.filter(r => r[0] !== d.del); u.keys = u.keys.filter(k => k.store !== d.del); }); if (store === d.del) store = "blob1"; draw(); }));
+  $("make").onclick = () => dialog("New store", `<label class="f">Name<input type="text" id="n" autocomplete="off"><span class="hint">3 to 24 small letters and digits. It cannot be changed later.</span></label>`, "Create", () => { const n = $("n").value.trim(); if (!/^[a-z0-9]{3,24}$/.test(n)) return "Use 3 to 24 small letters and digits."; if (st(n) || user(n)) return "This name is taken."; stores.push({ name: n, blob: {}, file: {}, queue: {}, table: {}, size: "0 B" }); });
+}
+function mePage() { frame(me.admin ? "My account" : "My access and keys", `<button class="btn" id="pass">Change password</button>`, `<div class="inner big">${access(me, false)}${keys(me)}</div>`); wire(me); $("pass").onclick = () => dialog("Change password", `<label class="f">Current password<input type="password" autocomplete="off"></label><label class="f">New password<input type="password" id="pw" autocomplete="new-password"><span class="hint">At least 10 characters.</span></label>`, "Save", () => $("pw").value.length < 10 ? "The password needs 10 characters." : void toast("Password saved")); }
+function dialog(title, html, yes, done) {
+  $("df").innerHTML = `<h3 id="dt">${title}</h3>${html}<small class="bad" id="de" role="alert"></small><div class="row end"><button type="button" class="btn" id="dc">${yes ? "Cancel" : "Close"}</button>${yes ? `<button class="btn main">${yes}</button>` : ""}</div>`;
+  $("dc").onclick = () => $("dlg").close(); $("df").onsubmit = e => { e.preventDefault(); if (!done) return; const bad = done(); if (typeof bad === "string") { $("de").textContent = bad; return; } if (bad === true) return; $("dlg").close(); draw(); };
+  if (!$("dlg").open) $("dlg").showModal();
+}
+const confirmDelete = (title, text, name, f) => dialog(esc(title), `<p>${esc(text)}</p><label class="f">Type ${esc(name)} to go on<input type="text" id="n" autocomplete="off"></label>`, "Delete", () => $("n").value.trim() !== name ? "The name does not match." : void f());
+function toast(t) { let e = $("toast"); if (!e) { e = document.createElement("div"); e.id = "toast"; e.setAttribute("role", "status"); document.body.append(e); } e.textContent = t; e.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => e.hidden = true, 2600); }
+function draw() { side(); ({ users: usersPage, stores: storesPage, me: mePage, migrate: () => frame("Migrate", "", `<div class="empty">Unchanged, with a choice of the store. Only a server admin sees it.</div>`) }[page] || data)(); }
+function as(n) { me = n ? user(n) : null; $("signin").hidden = !!me; $("side").hidden = $("main").hidden = !me; open = null; if (!me) return; page = me.admin ? "users" : "blob"; store = myStores(me)[0]?.name; draw(); }
+document.querySelectorAll("[data-as]").forEach(b => b.onclick = () => as(b.dataset.as));
+document.querySelectorAll("[data-way]").forEach(b => b.onclick = () => { document.querySelectorAll("[data-way]").forEach(x => x.setAttribute("aria-checked", x === b)); $("byuser").hidden = b.dataset.way === "key"; $("bykey").hidden = b.dataset.way !== "key"; });
+$("signform").onsubmit = e => { e.preventDefault(); const n = $("byuser").hidden ? "admin" : $("who").value.trim(), u = user(n); $("signerr").textContent = ""; if (!u || !u.on || u.kind === "App") { $("signerr").textContent = "The name or the password is wrong."; return; } as(n); };
+as("admin");
+</script>
+</body>
+</html>

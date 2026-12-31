@@ -201,7 +201,7 @@ public sealed partial class ShareProtocol
     /// <summary>The same file in an older snapshot, or null when the snapshot has none.</summary>
     private static ItemRow? FindPrevious(Db db, StorageRequest request, ItemRow item, string snapshot)
     {
-        var older = db.FindShare(request.Resource!, snapshot) ??
+        var older = db.FindShare(request.Key, snapshot) ??
                     throw new StorageException(409, "PreviousSnapshotNotFound", "The previous snapshot is not found.");
         if (request.Query(SnapshotParameter) is { } current && string.CompareOrdinal(snapshot, current) >= 0)
             throw new StorageException(400, "PreviousSnapshotCannotBeNewer", "The previous snapshot has to be older than the snapshot that is read.");
@@ -366,7 +366,7 @@ public sealed partial class ShareProtocol
     {
         try
         {
-            var share = db.GetShare(source.Resource, source.MomentQuery(SnapshotParameter));
+            var share = db.GetShare(source.Key,source.MomentQuery(SnapshotParameter));
             return GetItem(db, share, SharePath.Parse(source.Item, IsTrue(request, "x-ms-source-allow-trailing-dot")), false);
         }
         catch (StorageException ex) when (ex.Status == 404)

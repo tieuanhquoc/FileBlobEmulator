@@ -9,6 +9,7 @@ import { formatAge, formatSize } from "@/lib/format";
 import { canBeText, crumbsOf, isPathPart, isMetadata, lastPart, nameRules, parsePairs, pathRules } from "@/lib/names";
 import { runAll } from "@/lib/run-all";
 import { serverUrl, withBase } from "@/lib/base-path";
+import { sessionClient, sessionKey } from "@/lib/session-client";
 import { endpointAt, isAddress, linkAt } from "@/lib/service-address";
 
 describe("below the prefix of a gateway", () => {
@@ -181,6 +182,21 @@ test("only a request without an answer is told as one", async () => {
     expect(toProblem(error).title).toBe("The server did not answer");
     // The same type of error as the one of fetch, but made by a bug in the page.
     expect(toProblem(new TypeError("x is not a function")).title).not.toBe("The server did not answer");
+});
+
+test("requests say for whom they are", async () => {
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(""));
+    for (const [signedIn, header] of [
+        [null, {}],
+        [{ user: "ann" }, { "X-Page-User": "ann" }],
+        [{ user: null }, { "X-Page-User": "account-key" }],
+    ] as const) {
+        sessionClient.setQueryData(sessionKey, signedIn);
+        await request("http://x/", { headers: { Accept: "text/plain" } });
+        expect(send.mock.lastCall![1]!.headers).toEqual({ Accept: "text/plain", ...header });
+    }
+    send.mockRestore();
+    sessionClient.clear();
 });
 
 test("tags that would change as text are noticed", () => {

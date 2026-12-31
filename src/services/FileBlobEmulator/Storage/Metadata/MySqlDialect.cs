@@ -23,6 +23,7 @@ public sealed class MySqlDialect : RemoteDialect
     public override string Description => $"MySQL database '{_settings.Database}' on {_settings.Server}:{_settings.Port}";
 
     protected override string CountTables => "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()";
+    protected override string WiderContainerName => "ALTER TABLE containers MODIFY name VARBINARY(200) NOT NULL";
 
     protected override IReadOnlyDictionary<string, string> TypeNames { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
     {

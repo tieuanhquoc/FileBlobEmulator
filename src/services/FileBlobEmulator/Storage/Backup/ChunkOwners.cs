@@ -2,6 +2,7 @@ using System.Text.Json;
 using FileBlobEmulator.Blob;
 using FileBlobEmulator.Share;
 using FileBlobEmulator.Storage.Content;
+using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Storage.Backup;
 
@@ -12,7 +13,7 @@ namespace FileBlobEmulator.Storage.Backup;
 internal static class ChunkOwners
 {
     /// <summary>For content that nothing in the backup uses.</summary>
-    public static readonly ContentOwner Nobody = new(false, "", "", IsWhole: false);
+    public static readonly ContentOwner Nobody = new(false, StoreScope.Main.Resource(""), "", IsWhole: false);
 
     public static Dictionary<string, ContentOwner> Read(BackupSnapshot snapshot)
     {
@@ -25,7 +26,7 @@ internal static class ChunkOwners
     private static void AddBlobs(BackupSnapshot snapshot, Dictionary<string, ContentOwner> owners)
     {
         var containers = Rows(snapshot, "containers", "id", "name", "expires").ToDictionary(row => row[0].GetInt64(),
-            row => IsNull(row[2]) ? row[1].GetString()! : ContainerRow.OriginalName(row[1].GetString()!));
+            row => ResourceKey.Load(row[1].GetString()!) is var key && IsNull(row[2]) ? key : key.Store.Resource(ContainerRow.OriginalName(key.Name)));
         var blobs = Rows(snapshot, "blobs", "id", "container_id", "name", "length").ToDictionary(row => row[0].GetInt64(),
             row => (Container: containers[row[1].GetInt64()], Name: row[2].GetString()!, Length: row[3].GetInt64()));
         var lengths = snapshot.Chunks().ToDictionary(chunk => chunk.Id, chunk => chunk.Length, StringComparer.Ordinal);
@@ -43,7 +44,7 @@ internal static class ChunkOwners
 
     private static void AddFiles(BackupSnapshot snapshot, Dictionary<string, ContentOwner> owners)
     {
-        var shares = Rows(snapshot, "shares", "id", "name").ToDictionary(row => row[0].GetInt64(), row => row[1].GetString()!);
+        var shares = Rows(snapshot, "shares", "id", "name").ToDictionary(row => row[0].GetInt64(), row => ResourceKey.Load(row[1].GetString()!));
         var items = Rows(snapshot, "share_items", "share_id", "item_id", "parent", "label").ToDictionary(
             row => (Share: row[0].GetInt64(), Item: row[1].GetInt64()), row => (Parent: row[2].GetInt64(), Name: row[3].GetString()!));
         foreach (var row in Rows(snapshot, "share_extents", "share_id", "item_id", "chunk_id"))

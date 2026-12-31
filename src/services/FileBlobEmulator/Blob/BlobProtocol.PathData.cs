@@ -60,7 +60,7 @@ public sealed partial class BlobProtocol
 
     private static BlobRow OpenFile(WriteDb db, StorageRequest request, string path)
     {
-        var file = OpenForWrite(db, request, db.GetContainer(request.Resource), path).Blob.Require(BlobTypes.Block);
+        var file = OpenForWrite(db, request, db.GetContainer(request.Key), path).Blob.Require(BlobTypes.Block);
         return file.IsDirectory ? throw PathConflict() : file;
     }
 
@@ -103,7 +103,7 @@ public sealed partial class BlobProtocol
         var retention = await RetentionAsync(request);
         var saved = await storage.Database.WriteAsync(db =>
         {
-            var row = OpenForWrite(db, request, db.GetContainer(request.Resource), path).Blob;
+            var row = OpenForWrite(db, request, db.GetContainer(request.Key), path).Blob;
             // New metadata must not turn a directory into a file, also when another tool made it one by metadata alone.
             var changed = Touch(row, request) with
             {

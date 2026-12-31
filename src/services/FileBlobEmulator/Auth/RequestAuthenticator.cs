@@ -1,29 +1,42 @@
 using FileBlobEmulator.Hosting;
 using FileBlobEmulator.Http;
+using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Auth;
-
-/// <summary>The storage account this server answers for.</summary>
-public sealed record StorageAccount(string Name, IReadOnlyList<byte[]> Keys);
 
 /// <summary>Access rules stored on a container, queue or table.</summary>
 public sealed record ResourceAccess(string? PublicAccess, IReadOnlyList<AccessPolicy> Policies);
 
 /// <summary>The outcome of a successful check.</summary>
+/// <param name="Rights">What the caller may do at all, or whoever made the token of the request.</param>
 /// <param name="CreateOnly">The token may create a blob but not overwrite one.</param>
 /// <param name="Bearer">Set when an Entra ID token was used.</param>
-/// <param name="HasAccountKey">The caller proved knowledge of the account key.</param>
+/// <param name="HasAccountKey">The caller proved knowledge of a key, or is signed in to the web page.</param>
 /// <param name="Anonymous">Allowed by public access alone.</param>
 /// <param name="Range">Limits a table SAS to some entities.</param>
 public sealed record Grant(
-    bool CreateOnly = false, BearerIdentity? Bearer = null, bool HasAccountKey = false, bool Anonymous = false, KeyRange? Range = null)
+    Rights Rights, bool CreateOnly = false, BearerIdentity? Bearer = null, bool HasAccountKey = false, bool Anonymous = false, KeyRange? Range = null)
 {
-    /// <summary>The account key and Entra ID tokens open everything in the account. A SAS or public access never does.</summary>
+    public Rights Rights { get; private set; } = Rights;
+
+    /// <summary>
+    /// Takes over the rights of a second check of the same request, see <see cref="RecheckedBody"/>. Handlers that check
+    /// names from the body then use the rights of that moment. Everything else comes from the request and stays the same.
+    /// </summary>
+    internal void Renew(Grant now) => Rights = now.Rights;
+
+    /// <summary>
+    /// A key and Entra ID tokens are good for other requests too, as far as <see cref="Rights"/> go. A SAS or public access
+    /// never is.
+    /// </summary>
     public bool CoversAccount => HasAccountKey || Bearer is not null;
+
+    /// <summary>Tells for the names in a list whether the caller may see them.</summary>
+    internal Func<string, bool> Sees(StorageRequest request) => name => Rights.RoleFor(request.Store, request.Service, name) > Role.None;
 }
 
 /// <summary>Decides whether a request may run. Anything that is not explicitly allowed is refused.</summary>
-public sealed class RequestAuthenticator(StorageAccount account, ServerOptions options)
+public sealed class RequestAuthenticator(Accounts accounts, ServerOptions options)
 {
     /// <param name="request">The request to check.</param>
     /// <param name="operation">What it wants to do.</param>
@@ -33,10 +46,10 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
     /// Also the access of a session of the UI. It counts only when the request has no credentials of its own.
     /// </param>
     public async Task<Grant> AuthorizeAsync(
-        StorageRequest request, Operation operation, Func<string, Task<ResourceAccess?>> loadAccess, Grant? outer = null)
+        StorageRequest request, Operation operation, Func<ResourceKey, Task<ResourceAccess?>> loadAccess, Grant? outer = null)
     {
-        if (!string.Equals(request.Account, account.Name, StringComparison.Ordinal))
-            throw new StorageException(404, "ResourceNotFound", $"The storage account '{request.Account}' does not exist on this server.");
+        // Refuses a store that this server does not have.
+        _ = request.Store;
         if (operation.IsWrite && request.IsSecondary)
             throw new StorageException(403, "InsufficientAccountPermissions", "Write operations are not allowed on the secondary endpoint.");
 
@@ -44,21 +57,73 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
             throw StorageException.NotImplemented($"A shared access signature {limit}");
 
         var authorization = request.Header("Authorization");
+        Grant grant;
         if (!string.IsNullOrEmpty(authorization))
-            return FromHeader(request, operation, authorization);
-        if (SasToken.IsPresent(request))
-            return SasToken.IsAccountSas(request) ? FromAccountSas(request, operation) : await FromServiceSasAsync(request, operation, loadAccess);
+            grant = FromHeader(request, operation, authorization);
+        else if (SasToken.IsPresent(request))
+            grant = SasToken.IsAccountSas(request) ? FromAccountSas(request, operation) : await FromServiceSasAsync(request, operation, loadAccess);
         // Access from outside obeys the same limits as when it is proven by the request itself.
-        if (outer is { CoversAccount: true } && (outer.Bearer is not null || !operation.BearerOnly))
-            return outer;
-        if (await AllowsAnonymousAsync(request, operation, loadAccess))
-            return new Grant(Anonymous: true);
-        throw new StorageException(403, "AuthorizationFailure",
-            "Server failed to authenticate the request. Make sure the value of the Authorization header is formed correctly including the signature.");
+        else if (outer is { CoversAccount: true } && (outer.Bearer is not null || !operation.BearerOnly))
+            grant = outer;
+        else if (await AllowsAnonymousAsync(request, operation, loadAccess))
+            return new Grant(Rights.Nobody, Anonymous: true);
+        else
+            throw new StorageException(403, "AuthorizationFailure",
+                "Server failed to authenticate the request. Make sure the value of the Authorization header is formed correctly including the signature.");
+
+        await RequireRoleAsync(request, operation, grant.Rights, loadAccess);
+        return grant;
+    }
+
+    /// <summary>
+    /// Finds the store of a request that has neither its name in the address nor a signed name, only a token. The token is
+    /// tried against the keys of every store. Without a match the main store stays, where it is refused.
+    /// </summary>
+    public void FindStoreOfToken(StorageRequest request)
+    {
+        if (request.Mount is null || request.FoundStore is null || request.Header("Authorization") is not null || !SasToken.IsPresent(request))
+            return;
+        var directory = accounts.Current;
+        foreach (var store in directory.Stores)
+        {
+            if (FindSignerOfToken(request, directory.SignersOf(store)) is null)
+                continue;
+            request.EnterStore(directory, store);
+            return;
+        }
+    }
+
+    /// <summary>Checks a right that only the handler can name, because it stands in the body of the request.</summary>
+    internal static void RequireRole(Grant grant, StorageRequest request, string name, Role role)
+    {
+        if (grant.Rights.RoleFor(request.Store, request.Service, name) < role)
+            throw PermissionMismatch();
     }
 
     /// <summary>Key material for Get User Delegation Key.</summary>
-    public byte[] DelegationKey(params string?[] identity) => SasToken.DelegationKey(account.Keys[0], identity);
+    public byte[] DelegationKey(params string?[] identity) => SasToken.DelegationKey(options.Account.Keys[0], identity);
+
+    // Anyone can make up a token. That is harmless only as long as everybody who reaches the server may do everything.
+    private bool AcceptsEntraTokens => options.EntraTokens ?? (options.Gateway is null && !accounts.Current.HasLimitedAccess);
+
+    private static async Task RequireRoleAsync(
+        StorageRequest request, Operation operation, Rights rights, Func<ResourceKey, Task<ResourceAccess?>> loadAccess)
+    {
+        if (operation.HandlerChecksRights)
+        {
+            if (!rights.ReachesAny(request.Store, request.Service))
+                throw PermissionMismatch();
+            return;
+        }
+
+        var name = operation.Target ?? (request.Service == ServiceKind.Table ? request.Resource?.Split('(')[0] : request.Resource);
+        var role = rights.RoleFor(request.Store, request.Service, name);
+        if (role >= operation.Role)
+            return;
+        if (role > Role.None && operation.AlreadyExistsCode is { } code && await loadAccess(request.Key) is not null)
+            throw new StorageException(409, code, "The specified resource already exists.");
+        throw PermissionMismatch();
+    }
 
     private Grant FromHeader(StorageRequest request, Operation operation, string authorization)
     {
@@ -67,8 +132,8 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
         var value = space < 0 ? "" : authorization[(space + 1)..].Trim();
         if (scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase))
         {
-            return options.AcceptsEntraTokens
-                ? new Grant(Bearer: BearerToken.Validate(request, value))
+            return AcceptsEntraTokens
+                ? new Grant(Rights.All, Bearer: BearerToken.Validate(request, value))
                 : throw new StorageException(403, "AuthenticationFailed",
                     "This server does not accept Entra ID tokens, because it cannot check who signed them. ENTRA_TOKENS=true turns them on.");
         }
@@ -78,15 +143,27 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
         if (operation.BearerOnly)
             throw new StorageException(403, "AuthenticationFailed", "Only authentication scheme Bearer is supported for this operation.");
         var colon = value.IndexOf(':', StringComparison.Ordinal);
-        if (colon < 0 || request.SigningNames.FirstOrDefault(known => SharedKey.Matches(known, value[..colon])) is not { } name ||
-            !SharedKey.IsValid(request, scheme, name, value[(colon + 1)..], account.Keys))
+        var signer = colon < 0 ? null : SignersNamed(request, value[..colon])
+            .FirstOrDefault(signer => SharedKey.IsValid(request, scheme, value[..colon], value[(colon + 1)..], signer.Keys));
+        if (signer is null)
             throw SignatureMismatch();
-        return new Grant(HasAccountKey: true);
+        accounts.MarkUsed(signer.AccessKey);
+        return new Grant(signer.Rights, HasAccountKey: true);
+    }
+
+    private IEnumerable<Signer> SignersNamed(StorageRequest request, string signedName)
+    {
+        var directory = accounts.Current;
+        var signers = directory.SignersNamed(request.Store, signedName);
+        var suffix = Mount.SigningName("", request.Service);
+        return request.Mount is not null && signedName.EndsWith(suffix, StringComparison.Ordinal)
+            ? signers.Concat(directory.SignersNamed(request.Store, signedName[..^suffix.Length]))
+            : signers;
     }
 
     private Grant FromAccountSas(StorageRequest request, Operation operation)
     {
-        CheckSignature(request, name => SasToken.AccountText(request, name), account.Keys);
+        var signer = CheckSignature(request);
         CheckWindow(request, request.Query("st"), request.Query("se") ?? throw SignatureMismatch());
         if (request.Query("ss")?.Contains(SasToken.ServiceLetter(request.Service), StringComparison.Ordinal) != true)
             throw new StorageException(403, "AuthorizationServiceMismatch", "This request is not authorized to perform this operation using this service.");
@@ -95,10 +172,10 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
         var types = request.Query("srt") ?? "";
         if (!operation.AnyPermission && !Intersects(types, operation.ResourceTypes))
             throw new StorageException(403, "AuthorizationResourceTypeMismatch", "This request is not authorized to perform this operation using this resource type.");
-        return CheckPermission(operation, operation.AccountSas, request.Query("sp"));
+        return CheckPermission(signer.Rights, operation, operation.AccountSas, request.Query("sp"));
     }
 
-    private async Task<Grant> FromServiceSasAsync(StorageRequest request, Operation operation, Func<string, Task<ResourceAccess?>> loadAccess)
+    private async Task<Grant> FromServiceSasAsync(StorageRequest request, Operation operation, Func<ResourceKey, Task<ResourceAccess?>> loadAccess)
     {
         var resource = request.Service == ServiceKind.Table ? request.Query("tn") : request.Resource;
         if (resource is null || request.Query("sv") is null)
@@ -114,23 +191,18 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
 
         if (SasToken.IsUserDelegation(request))
         {
-            if (SasToken.UserDelegationText(request, request.Account) is null || request.Query("si") is not null ||
+            // Its key was given to someone with an Entra ID token, so it is worth as much as such a token.
+            if (!AcceptsEntraTokens || SasToken.UserDelegationText(request, request.Account) is null || request.Query("si") is not null ||
                 !string.Equals(request.Query("sks"), SasToken.ServiceLetter(request.Service), StringComparison.Ordinal))
                 throw SignatureMismatch();
             CheckWindow(request, request.Query("skt"), request.Query("ske") ?? throw SignatureMismatch());
-            var keys = account.Keys.Select(key => SasToken.DelegationKey(key, request.Query("skoid"), request.Query("sktid"),
-                request.Query("skt"), request.Query("ske"), request.Query("sks"), request.Query("skv"))).ToList();
-            CheckSignature(request, name => SasToken.UserDelegationText(request, name)!, keys);
-        }
-        else
-        {
-            CheckSignature(request, name => SasToken.ServiceText(request, name), account.Keys);
         }
 
+        var signer = CheckSignature(request);
         var (start, expiry, permission) = (request.Query("st"), request.Query("se"), request.Query("sp"));
         if (request.Query("si") is { } identifier)
         {
-            var policy = (await loadAccess(resource))?.Policies.FirstOrDefault(policy => policy.Id.Equals(identifier, StringComparison.Ordinal))
+            var policy = (await loadAccess(request.Store.Resource(resource)))?.Policies.FirstOrDefault(policy => policy.Id.Equals(identifier, StringComparison.Ordinal))
                          ?? throw new StorageException(403, "AuthorizationFailure", "The stored access policy does not exist.");
             start ??= policy.Start;
             expiry ??= policy.Expiry;
@@ -138,7 +210,7 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
         }
 
         CheckWindow(request, start, expiry ?? throw SignatureMismatch());
-        var grant = CheckPermission(operation, operation.ServiceSas, permission);
+        var grant = CheckPermission(signer.Rights, operation, operation.ServiceSas, permission);
         return request.Service != ServiceKind.Table
             ? grant
             : grant with { Range = new KeyRange(request.Query("spk"), request.Query("srk"), request.Query("epk"), request.Query("erk")) };
@@ -180,12 +252,12 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
     }
 
     private static async Task<bool> AllowsAnonymousAsync(
-        StorageRequest request, Operation operation, Func<string, Task<ResourceAccess?>> loadAccess)
+        StorageRequest request, Operation operation, Func<ResourceKey, Task<ResourceAccess?>> loadAccess)
     {
         // Public access is only reading, never something that takes a permission of its own.
         if (operation.Public == PublicAccess.None || operation.AlsoNeeds.Length > 0 || request.Resource is null)
             return false;
-        return (await loadAccess(request.Resource))?.PublicAccess switch
+        return (await loadAccess(request.Key))?.PublicAccess switch
         {
             "container" => true,
             "blob" => operation.Public == PublicAccess.Blob,
@@ -193,17 +265,42 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
         };
     }
 
-    /// <param name="request">The request with the token.</param>
-    /// <param name="textFor">What was signed, for a name of the account. A token does not say which name it was made with.</param>
-    /// <param name="keys">Every key that is valid.</param>
-    private static void CheckSignature(StorageRequest request, Func<string, string> textFor, IReadOnlyList<byte[]> keys)
+    /// <summary>Returns the key that the token of a request was made with.</summary>
+    private Signer CheckSignature(StorageRequest request)
     {
-        var signature = request.Query("sig") ?? "";
-        if (!request.SigningNames.Select(textFor).Any(text => keys.Any(key => SharedKey.Matches(SharedKey.Sign(key, text), signature))))
-            throw SignatureMismatch();
+        var signer = FindSignerOfToken(request, accounts.Current.SignersOf(request.Store)) ?? throw SignatureMismatch();
         if (string.Equals(request.Query("spr"), "https", StringComparison.OrdinalIgnoreCase) && !request.Http.Request.IsHttps)
             throw new StorageException(403, "AuthorizationProtocolMismatch", "This request is not authorized to perform this operation using this protocol.");
+        accounts.MarkUsed(signer.AccessKey);
+        return signer;
     }
+
+    /// <summary>Tries every key and every name of it, because a token does not say which one it was made with.</summary>
+    private static Signer? FindSignerOfToken(StorageRequest request, IEnumerable<Signer> signers)
+    {
+        var signature = request.Query("sig") ?? "";
+        var isDelegated = !SasToken.IsAccountSas(request) && SasToken.IsUserDelegation(request);
+        foreach (var signer in signers)
+        {
+            // Only the account key of the settings gives out keys for others.
+            if (isDelegated && !signer.Rights.IsAll)
+                continue;
+            var keys = isDelegated ? signer.Keys.Select(key => DelegationKeyOf(request, key)).ToList() : signer.Keys;
+            foreach (var name in signer.Names.SelectMany(request.SigningNames))
+            {
+                var text = SasToken.IsAccountSas(request) ? SasToken.AccountText(request, name)
+                    : isDelegated ? SasToken.UserDelegationText(request, name)
+                    : SasToken.ServiceText(request, name);
+                if (text is not null && keys.Any(key => SharedKey.Matches(SharedKey.Sign(key, text), signature)))
+                    return signer;
+            }
+        }
+
+        return null;
+    }
+
+    private static byte[] DelegationKeyOf(StorageRequest request, byte[] key) => SasToken.DelegationKey(key, request.Query("skoid"),
+        request.Query("sktid"), request.Query("skt"), request.Query("ske"), request.Query("sks"), request.Query("skv"));
 
     private static void CheckWindow(StorageRequest request, string? start, string expiry)
     {
@@ -211,17 +308,17 @@ public sealed class RequestAuthenticator(StorageAccount account, ServerOptions o
             throw new StorageException(403, "AuthenticationFailed", "Signature not valid in the specified time frame.");
     }
 
-    private static Grant CheckPermission(Operation operation, string accepted, string? granted)
+    private static Grant CheckPermission(Rights rights, Operation operation, string accepted, string? granted)
     {
         granted ??= "";
         if (operation.AnyPermission && granted.Length > 0)
-            return new Grant();
+            return new Grant(rights);
         var allowed = operation.NeedsAllPermissions
             ? accepted.All(letter => granted.Contains(letter, StringComparison.Ordinal))
             : Intersects(granted, accepted);
         if (!allowed || !operation.AlsoNeeds.All(letter => granted.Contains(letter, StringComparison.Ordinal)))
             throw PermissionMismatch();
-        return new Grant(CreateOnly: operation.CreatesBlob && !granted.Contains('w', StringComparison.Ordinal));
+        return new Grant(rights, CreateOnly: operation.CreatesBlob && !granted.Contains('w', StringComparison.Ordinal));
     }
 
     private static bool Intersects(string left, string right) => left.Any(letter => right.Contains(letter, StringComparison.Ordinal));

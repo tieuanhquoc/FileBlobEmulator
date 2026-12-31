@@ -14,7 +14,7 @@ namespace FileBlobEmulator.Blob;
 public sealed partial class BlobProtocol
 {
     /// <summary>Answers with a blob that the caller has already decided to show.</summary>
-    internal Task ServeAsync(StorageRequest request) => GetBlob(request, new Grant(Anonymous: true));
+    internal Task ServeAsync(StorageRequest request) => GetBlob(request, new Grant(Rights.Nobody, Anonymous: true));
 
     private async Task GetBlob(StorageRequest request, Grant grant)
     {
@@ -56,7 +56,7 @@ public sealed partial class BlobProtocol
     /// <summary>Finds a blob or snapshot and applies the lease and precondition headers of a read.</summary>
     private static (ContainerRow Container, BlobRow Blob) FindForRead(Db db, StorageRequest request)
     {
-        var container = db.GetContainer(ContainerOf(request));
+        var container = db.GetContainer(request.Key);
         var blob = CheckIncremental(GetAddressed(db, container.Id, request), request);
         Lease.CheckRead(blob.Lease, request.Header("x-ms-lease-id"), "Blob", request.Now);
         Conditions.FromRequest(request).CheckRead(blob.ETag, blob.LastModified, MatchTags(container.Name, blob.Tags));
@@ -146,7 +146,7 @@ public sealed partial class BlobProtocol
             throw StorageException.InvalidQuery("blocklisttype", type);
         var (blob, committed, staged) = await storage.Database.ReadAsync(db =>
         {
-            var container = db.GetContainer(ContainerOf(request));
+            var container = db.GetContainer(request.Key);
             var name = BlobOf(request);
             var snapshot = SnapshotOf(request);
             var row = db.FindBlob(container.Id, name, snapshot)?.Require(BlobTypes.Block);

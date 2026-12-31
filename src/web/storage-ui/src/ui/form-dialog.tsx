@@ -12,32 +12,35 @@ interface FormDialogProps {
     title: string;
     text?: ReactNode;
     children?: ReactNode;
-    submitLabel: string;
+    /** Left out when there is only something to read. */
+    submitLabel?: string;
+    /** What it shows cannot be seen again, so only its buttons close it. */
+    isShownOnce?: boolean;
     isDestructive?: boolean;
     canSubmit?: boolean;
     isWide?: boolean;
     /** Buttons on the left of the footer. */
     extra?: ReactNode;
     /** The dialog closes when this ends well, unless it returns "keep open". An error is shown in the dialog. */
-    onSubmit: () => Promise<void | "keep open">;
+    onSubmit?: () => Promise<void | "keep open">;
     onClose: () => void;
 }
 
 export function FormDialog(props: FormDialogProps) {
-    const { title, text, children, submitLabel, isDestructive, canSubmit = true, isWide, extra, onSubmit, onClose } = props;
+    const { title, text, children, submitLabel, isShownOnce = false, isDestructive, canSubmit = true, isWide, extra, onSubmit, onClose } = props;
     // Errors of mutations are looked at in one place, which notices that the session has ended.
-    const submission = useMutation({ mutationFn: onSubmit, onSuccess: (result) => result !== "keep open" && onClose() });
+    const submission = useMutation({ mutationFn: async () => onSubmit?.(), onSuccess: (result) => result !== "keep open" && onClose() });
     const isBusy = submission.isPending;
     const problem = submission.error && toProblem(submission.error);
 
     const submit = (event: FormEvent) => {
         event.preventDefault();
         // Pressing Enter twice must not send twice.
-        if (!isBusy && canSubmit) submission.mutate();
+        if (!isBusy && canSubmit && onSubmit) submission.mutate();
     };
 
     return (
-        <ModalOverlay isOpen isDismissable={!isBusy} isKeyboardDismissDisabled={isBusy} onOpenChange={(isOpen) => !isOpen && onClose()}>
+        <ModalOverlay isOpen isDismissable={!isBusy && !isShownOnce} isKeyboardDismissDisabled={isBusy || isShownOnce} onOpenChange={(isOpen) => !isOpen && onClose()}>
             <Modal className={cx(isWide ? "max-w-160" : "max-w-110")}>
                 <Dialog>
                     <form onSubmit={submit} noValidate>
@@ -61,18 +64,20 @@ export function FormDialog(props: FormDialogProps) {
                             {extra}
                             <div className="ml-auto flex gap-3">
                                 <Button size="sm" color="secondary" onPress={onClose} isDisabled={isBusy}>
-                                    Cancel
+                                    {submitLabel === undefined ? "Close" : "Cancel"}
                                 </Button>
-                                <Button
-                                    size="sm"
-                                    type="submit"
-                                    color={isDestructive ? "primary-destructive" : "primary"}
-                                    isDisabled={!canSubmit}
-                                    isLoading={isBusy}
-                                    showTextWhileLoading
-                                >
-                                    {submitLabel}
-                                </Button>
+                                {submitLabel !== undefined && (
+                                    <Button
+                                        size="sm"
+                                        type="submit"
+                                        color={isDestructive ? "primary-destructive" : "primary"}
+                                        isDisabled={!canSubmit}
+                                        isLoading={isBusy}
+                                        showTextWhileLoading
+                                    >
+                                        {submitLabel}
+                                    </Button>
+                                )}
                             </div>
                         </footer>
                     </form>

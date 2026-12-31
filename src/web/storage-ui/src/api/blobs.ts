@@ -5,16 +5,30 @@ import {
     BlockBlobClient,
     ContainerClient,
     type ContainerItem,
+    newPipeline,
     type PublicAccessType,
+    type RequestPolicyFactory,
     type Tags,
 } from "@azure/storage-blob";
 import { serverUrl } from "@/lib/base-path";
+import { pageUserHeader } from "@/lib/session-client";
 import { type BlobEntry, type Entry, FileExistsError, type FolderEntry, type Place, type StoredName, type UploadOptions } from "./entries";
 import { request, RequestError } from "./problem";
 
+/** Gives every request of an SDK the header of this page. */
+export const asPageUser: RequestPolicyFactory = {
+    create: (next) => ({
+        sendRequest: (request) => {
+            for (const [name, value] of Object.entries(pageUserHeader())) request.headers.set(name, value);
+            return next.sendRequest(request);
+        },
+    }),
+};
+
 // The page is next to the server, so waiting long before a second try only hides that something is wrong.
-export const pipeline = { retryOptions: { maxTries: 2, retryDelayInMs: 300 } };
-const credential = new AnonymousCredential();
+export const pipelineOptions = { retryOptions: { maxTries: 2, retryDelayInMs: 300 } };
+const pipeline = newPipeline(new AnonymousCredential(), pipelineOptions);
+pipeline.factories.push(asPageUser);
 
 export const pageSize = 200;
 const blockSize = 8 * 1024 * 1024;
@@ -27,7 +41,7 @@ export interface Page<T> {
 export type Access = "none" | PublicAccessType;
 
 const serviceUrl = (account: string) => `${serverUrl("/api/blob")}/${account}`;
-const container = (account: string, name: string) => new ContainerClient(`${serviceUrl(account)}/${name}`, credential, pipeline);
+const container = (account: string, name: string) => new ContainerClient(`${serviceUrl(account)}/${name}`, pipeline);
 
 /**
  * Address of a blob on this port. The slashes in the name are encoded, because a browser would shorten "a/../b" to "b",
@@ -41,7 +55,7 @@ export function blobUrl(account: string, containerName: string, blob: string, sn
 
 // The clients that a container client creates would leave the slashes as they are.
 const blobClient = (account: string, containerName: string, blob: string) =>
-    new BlockBlobClient(blobUrl(account, containerName, blob), credential, pipeline);
+    new BlockBlobClient(blobUrl(account, containerName, blob), pipeline);
 
 async function firstPage<P>(pages: AsyncIterableIterator<P>): Promise<P> {
     const { value, done } = await pages.next();
@@ -52,7 +66,7 @@ async function firstPage<P>(pages: AsyncIterableIterator<P>): Promise<P> {
 /* Containers */
 
 export async function listContainers(account: string, prefix: string, next?: string, abortSignal?: AbortSignal): Promise<Page<ContainerItem>> {
-    const service = new BlobServiceClient(serviceUrl(account), credential, pipeline);
+    const service = new BlobServiceClient(serviceUrl(account), pipeline);
     const page = await firstPage(service.listContainers({ prefix, abortSignal }).byPage({ maxPageSize: pageSize, continuationToken: next }));
     return { items: page.containerItems, next: page.continuationToken || undefined };
 }

@@ -121,7 +121,7 @@ internal sealed class ContentPlaces(S3ContentStore content) : IDisposable
         if (owner.IsShare || !_isAnyChosen)
             return Default;
         // A container that does not exist is noticed later, by the change that would add the blob.
-        var place = await _database.ReadAsync(db => db.Scalar<long>("SELECT place_id FROM containers WHERE name = ?1", db.Key(owner.Root)));
+        var place = await _database.ReadAsync(db => db.Scalar<long>("SELECT place_id FROM containers WHERE name = ?1", db.Key(owner.Root.Stored)));
         if (place == 0)
             return Default;
         if (_unchecked.TryGetValue(place, out var added))
@@ -141,15 +141,17 @@ internal sealed class ContentPlaces(S3ContentStore content) : IDisposable
         return place;
     }
 
-    public async Task<BucketChoices> DescribeAsync()
+    /// <summary>The choices of the containers of one store. The buckets are the same for all stores.</summary>
+    public async Task<BucketChoices> DescribeAsync(StoreScope store)
     {
         var (places, containers) = await _database.ReadAsync(db => (
             KnownPlace.Read(db),
             db.Query("SELECT name, place_id FROM containers WHERE place_id IS NOT NULL AND expires IS NULL",
-                row => (Name: KeyCodec.Read(row, 0), Place: row.GetInt64(1)))));
+                row => (Key: ResourceKey.Load(KeyCodec.Read(row, 0)), Place: row.GetInt64(1)))));
         var buckets = places.ToDictionary(place => place.Place.Id, place => place.Place.Bucket);
         return new BucketChoices(Options.Bucket, [.. buckets.Values.Append(Options.Bucket).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
-            containers.ToDictionary(container => container.Name, container => buckets[container.Place], StringComparer.Ordinal));
+            containers.Where(container => container.Key.Store == store)
+                .ToDictionary(container => container.Key.Name, container => buckets[container.Place], StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -158,19 +160,19 @@ internal sealed class ContentPlaces(S3ContentStore content) : IDisposable
     /// </summary>
     /// <param name="container">Null to find out whether the bucket can be used, for a container that is not there yet.</param>
     /// <param name="bucket">Null for the one of the settings, whichever that is in the future.</param>
-    public async Task<bool> ChooseAsync(string? container, string? bucket)
+    public async Task<bool> ChooseAsync(ResourceKey? container, string? bucket)
     {
         await _changing.WaitAsync();
         try
         {
             long? place = bucket is null || bucket.Equals(Options.Bucket, StringComparison.Ordinal) ? null : await AddAsync(bucket);
-            if (container is null)
+            if (container is not { } key)
                 return true;
             if (place is not null)
                 _isAnyChosen = true;
             return await _database.WriteAsync(db =>
             {
-                var id = db.Scalar<long>("SELECT id FROM containers WHERE name = ?1", db.Key(container));
+                var id = db.Scalar<long>("SELECT id FROM containers WHERE name = ?1", db.Key(key.Stored));
                 if (id != 0)
                     db.Execute("UPDATE containers SET place_id = ?2 WHERE id = ?1", id, place);
                 return id != 0;

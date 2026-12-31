@@ -12,6 +12,7 @@ import { countOf, formatAge, formatSize, formatTime } from "@/lib/format";
 import { crumbsOf, lastPart } from "@/lib/names";
 import { resourceTypes } from "@/lib/resources";
 import { runAll } from "@/lib/run-all";
+import { useRights } from "@/lib/session-context";
 import { showDone, showResult } from "@/lib/toast";
 import { useUploadQueue } from "@/lib/upload-context";
 import { useAddress } from "@/lib/use-address";
@@ -91,6 +92,7 @@ interface FileBrowserProps {
 export function FileBrowser({ store, columns, moveText, deleteText, renderFile, renderDetails }: FileBrowserProps) {
     const { kind, name, one } = store;
     const type = resourceTypes[kind];
+    const { canWrite } = useRights(kind, name);
     const client = useQueryClient();
     const queue = useUploadQueue();
     const [parameters, show] = useAddress();
@@ -182,14 +184,19 @@ export function FileBrowser({ store, columns, moveText, deleteText, renderFile, 
                 <Button size="sm" color="secondary" iconLeading={InfoCircle} onPress={() => (isDetails ? close() : show({ ...here, details: "1" }))}>
                     Details
                 </Button>
-                <Button size="sm" color="secondary" iconLeading={FolderPlus} onPress={() => setDialog("folder")}>
-                    New folder
-                </Button>
-                {uploadButton("Upload")}
+                {canWrite && (
+                    <>
+                        <Button size="sm" color="secondary" iconLeading={FolderPlus} onPress={() => setDialog("folder")}>
+                            New folder
+                        </Button>
+                        {uploadButton("Upload")}
+                    </>
+                )}
             </TopBar>
             <Body>
                 <DropZone
                     aria-label="Upload files"
+                    isDisabled={!canWrite}
                     getDropOperation={() => "copy"}
                     onDrop={({ items }) => void readDropped(items).then(upload)}
                     className="relative flex min-w-0 flex-1 outline-hidden"
@@ -226,9 +233,9 @@ export function FileBrowser({ store, columns, moveText, deleteText, renderFile, 
                                         <Message
                                             icon={UploadCloud02}
                                             title={path ? "This folder is empty" : `This ${type.one} is empty`}
-                                            text="Drop files here, or choose them from your computer."
+                                            text={canWrite ? "Drop files here, or choose them from your computer." : "Your role can read what others put here."}
                                         >
-                                            {uploadButton("Upload files")}
+                                            {canWrite && uploadButton("Upload files")}
                                         </Message>
                                     )
                                 ) : (
@@ -260,17 +267,21 @@ export function FileBrowser({ store, columns, moveText, deleteText, renderFile, 
                                             Download
                                         </Button>
                                     )}
-                                    {only && (
-                                        <Button size="xs" color="secondary" iconLeading={Edit01} onPress={() => setDialog("rename")}>
-                                            Rename
-                                        </Button>
+                                    {canWrite && (
+                                        <>
+                                            {only && (
+                                                <Button size="xs" color="secondary" iconLeading={Edit01} onPress={() => setDialog("rename")}>
+                                                    Rename
+                                                </Button>
+                                            )}
+                                            <Button size="xs" color="secondary" iconLeading={CornerUpRight} onPress={() => setDialog("move")}>
+                                                Move
+                                            </Button>
+                                            <Button size="xs" color="secondary-destructive" iconLeading={Trash01} onPress={() => setDialog("delete")}>
+                                                Delete
+                                            </Button>
+                                        </>
                                     )}
-                                    <Button size="xs" color="secondary" iconLeading={CornerUpRight} onPress={() => setDialog("move")}>
-                                        Move
-                                    </Button>
-                                    <Button size="xs" color="secondary-destructive" iconLeading={Trash01} onPress={() => setDialog("delete")}>
-                                        Delete
-                                    </Button>
                                 </SelectionBar>
                             </Card>
                             {isDropTarget && (

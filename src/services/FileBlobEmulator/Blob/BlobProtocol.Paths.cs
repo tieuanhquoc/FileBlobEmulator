@@ -214,7 +214,7 @@ public sealed partial class BlobProtocol
     {
         var limit = MaxResults(request);
         var rows = await storage.Database.ReadAsync(db =>
-            db.ContainersAfter(request.Query("prefix") ?? "", request.Query("continuation") ?? "", false, request.Now, limit + 1));
+            db.ContainersAfter(request.Store, request.Query("prefix") ?? "", request.Query("continuation") ?? "", false, request.Now, limit + 1, grant.Sees(request)));
         if (rows.Count > limit)
             request.Http.Response.Headers[PathHeaders.Continuation] = rows[limit - 1].Name;
         await WriteJsonAsync(request.Http, new
@@ -255,7 +255,7 @@ public sealed partial class BlobProtocol
         var mark = directory ? await StoreFolderMarkAsync(request, path) : NoContent;
         WriteCreated(request, await CommitAsync(mark, db =>
         {
-            var container = db.GetContainer(request.Resource);
+            var container = db.GetContainer(request.Key);
             var parent = CreateParents(db, request, grant, retention, container, path);
             var state = new BlobState { Directory = directory, Access = PathAccess.ForNew(request, grant, parent, directory) };
             db.FindLiving(container.Id, path, request.Now);
@@ -281,11 +281,11 @@ public sealed partial class BlobProtocol
     {
         // Clients often create a directory only to be sure that it is there. One that is created meanwhile leaves the mark
         // without a reference, and the commit releases it.
-        if (!storage.Chunks.ShowsNames || await storage.Database.ReadAsync(db => FindPath(db, db.GetContainer(request.Resource), path) is { Id: not 0 }))
+        if (!storage.Chunks.ShowsNames || await storage.Database.ReadAsync(db => FindPath(db, db.GetContainer(request.Key), path) is { Id: not 0 }))
             return NoContent;
         using var text = new MemoryStream(FolderMarkText, writable: false);
         return await storage.Chunks.WriteAsync(
-            new ContentOwner(false, request.Resource!, path, IsWhole: false, IsFolder: true), text, FolderMarkText.Length, withCrc64: false, request.Http.RequestAborted);
+            new ContentOwner(false, request.Key, path, IsWhole: false, IsFolder: true), text, FolderMarkText.Length, withCrc64: false, request.Http.RequestAborted);
     }
 
     /// <summary>Creating a directory that exists replaces its properties. What is in it stays.</summary>
@@ -335,7 +335,7 @@ public sealed partial class BlobProtocol
 
     private Task<BlobRow> ReadPathAsync(StorageRequest request) => storage.Database.ReadAsync(db =>
     {
-        var row = GetPath(db, db.GetContainer(request.Resource), CleanPath(request.Item));
+        var row = GetPath(db, db.GetContainer(request.Key), CleanPath(request.Item));
         Lease.CheckRead(row.Lease, request.Header(LeaseIdHeader), "Blob", request.Now);
         Conditions.FromRequest(request).CheckRead(row.ETag, row.LastModified, _ => false);
         return row;

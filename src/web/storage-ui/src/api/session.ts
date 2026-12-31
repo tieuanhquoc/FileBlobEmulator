@@ -1,23 +1,67 @@
 import { serverUrl } from "@/lib/base-path";
 import { request, RequestError } from "./problem";
 
-export interface Session {
-    account: string;
+export type Service = "blob" | "queue" | "table" | "file";
+
+/** Each one includes those before it. */
+export type Role = "Reader" | "Writer" | "Manager";
+
+/** What somebody may do. Whatever no permission covers is refused. */
+export interface Permission {
+    store: string;
+    /** Null for all services. */
+    service: Service | null;
+    /** One name, the beginning of names with a star at the end, or only the star. */
+    name: string;
+    role: Role;
+}
+
+/** Holds data of its own. Another store can have a container of the same name. */
+export interface Store {
+    name: string;
+    /** The one of the settings of the server. */
+    isMain: boolean;
+    /** Where clients find the services, when this page came through the gateway. */
+    addresses: Record<Service, string> | null;
+}
+
+/** Somebody who can use this page, and what the server told about itself. */
+export interface Visitor {
+    mustChangePassword: false;
+    /** Null for whoever has the account key. */
+    user: string | null;
+    isAdmin: boolean;
+    /** Only those that this person can reach. */
+    stores: Store[];
+    /** Null for admins, who may do everything. */
+    permissions: Permission[] | null;
     /** Where the server keeps content, for example Disk. */
     content: string;
     /** The database of the server, for example SQLite. */
     metadata: string;
     /** Ports inside the machine or container of the server. They can be published under other numbers. */
-    ports: { blob: number | null; queue: number | null; table: number | null; file: number | null };
-    /** Where clients find the services, when this page came through the gateway. */
-    addresses: { blob: string; queue: string; table: string; file: string } | null;
+    ports: Record<Service, number | null>;
     /** The gateway has a single host name. Its addresses are complete, the account does not come after them. */
     goesByPath: boolean;
     /** Whether this page can copy another storage service to this one. */
     migration: boolean;
 }
 
-type Answer = ({ signedIn: true } & Session) | { signedIn: false };
+/** Somebody who has to choose a password of their own before anything else. */
+export interface Newcomer {
+    mustChangePassword: true;
+    user: string;
+}
+
+/** Who is signed in, and the store that is open. */
+export interface Session extends Visitor, Pick<Store, "addresses"> {
+    /** Name of the open store. Empty for somebody who cannot reach any. */
+    account: string;
+}
+
+export const inStore = (visitor: Visitor, store: Store | undefined): Session => ({ ...visitor, account: store?.name ?? "", addresses: store?.addresses ?? null });
+
+type Answer = ({ signedIn: true } & (Visitor | Newcomer)) | { signedIn: false };
 
 /** A request to the server's own routes. Their errors have a text for people and no code. */
 export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -31,14 +75,17 @@ export async function call<T>(method: string, path: string, body?: unknown): Pro
     return answer;
 }
 
-const toSession = (answer: Answer): Session | null => (answer.signedIn ? answer : null);
+export type SignedIn = Visitor | Newcomer;
 
-export const readSession = async (): Promise<Session | null> => toSession(await call<Answer>("GET", "/api/session"));
+const toSignedIn = (answer: Answer): SignedIn | null => (answer.signedIn ? answer : null);
+
+export const readSession = async (): Promise<SignedIn | null> => toSignedIn(await call<Answer>("GET", "/api/session"));
 
 /** Takes the account key alone or a whole connection string. */
-export async function signIn(text: string): Promise<Session | null> {
-    return toSession(await call<Answer>("POST", "/api/session", parseCredentials(text)));
-}
+export const signInWithKey = async (text: string): Promise<SignedIn | null> => toSignedIn(await call<Answer>("POST", "/api/session", parseCredentials(text)));
+
+export const signInAsUser = async (user: string, password: string): Promise<SignedIn | null> =>
+    toSignedIn(await call<Answer>("POST", "/api/session", { user, password }));
 
 export const signOut = (): Promise<unknown> => call("DELETE", "/api/session");
 
@@ -55,6 +102,7 @@ export function parseCredentials(text: string): { key: string; account?: string 
 }
 
 export interface SasRequest {
+    store: string;
     container: string;
     blob?: string;
     /** Letters such as "rl". */

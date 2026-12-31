@@ -1,8 +1,9 @@
 import { type FormEvent, type ReactNode, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, AlertTriangle, CheckCircle, Download01, InfoCircle } from "@untitledui/icons";
+import { useMutation } from "@tanstack/react-query";
+import { AlertCircle, AlertTriangle, CheckCircle, Download01, InfoCircle, SwitchHorizontal01 } from "@untitledui/icons";
 import { endMigration, type ItemKind, type MigrationItem, type MigrationRun, type MigrationTarget, problemListUrl, startMigration } from "@/api/migration";
 import { toProblem } from "@/api/problem";
+import type { Store } from "@/api/session";
 import { LoadingIndicator } from "@/components/application/loading-indicator/loading-indicator";
 import { Badge } from "@/components/base/badges/badges";
 import { Button } from "@/components/base/buttons/button";
@@ -11,6 +12,7 @@ import { ProgressBarBase } from "@/components/base/progress-indicators/progress-
 import { countOf, formatSize } from "@/lib/format";
 import {
     amountOf,
+    draftFor,
     draftOf,
     emptyDraft,
     hasKeys,
@@ -23,20 +25,28 @@ import {
     targetsAgain,
     toInput,
     toTargets,
+    withDraft,
+    withSource,
 } from "@/lib/migration";
-import { resourceKey, resourceTypes } from "@/lib/resources";
+import { useGoToStore } from "@/lib/open-store";
 import { useSession } from "@/lib/session-context";
-import { isActive, migrationKey, useMigration, useMigrationDraft } from "@/lib/use-migration";
-import { ErrorMessage } from "@/ui/message";
+import { useServerClient } from "@/lib/use-accounts";
+import { isActive, migrationKey, useMigration, useTypedMigration } from "@/lib/use-migration";
+import { useNames } from "@/lib/use-names";
+import { ErrorMessage, Message } from "@/ui/message";
 import { Body, Card, TopBar } from "@/ui/top-bar";
 import { cx } from "@/utils/cx";
 import { SourceInputs, SourceKindChoice } from "./migration-source";
 import { MigrationTargets } from "./migration-targets";
 
 export function Migrate() {
+    const { account, stores } = useSession();
     const { data: run, error, refetch } = useMigration();
-    // Nothing is shown of a check that somebody stopped, because nothing came out of it.
-    const isForm = run === null || (run?.isCheck && run.state === "stopped");
+    const target = stores.find(({ name }) => name === run?.store);
+    // Nothing is shown of a check that somebody stopped, because nothing came out of it, or when its store is gone.
+    const isForm = run === null || (run?.isCheck && run.state === "stopped") || (run && !target);
+    // What it says about names that exist, and where a new start would write, is only right in its own store.
+    if (run && !isForm && target && target.name !== account) return <OtherStore run={run} store={target} />;
     return (
         <>
             <TopBar crumbs={[{ name: "Migrate" }]} />
@@ -59,23 +69,48 @@ export function Migrate() {
     );
 }
 
+/** The server does one migration at a time. */
+function OtherStore({ run, store }: { run: MigrationRun; store: Store }) {
+    const goToStore = useGoToStore();
+    return (
+        <>
+            <TopBar crumbs={[{ name: "Migrate" }]} />
+            <Body>
+                <Card>
+                    <Message
+                        icon={SwitchHorizontal01}
+                        title={isActive(run) ? `Copying to ${store.name}` : `The last migration went to ${store.name}`}
+                        text={isActive(run) ? "Only one migration can run at a time." : "Open that store to see the result, or to start a new one."}
+                    >
+                        <Button size="sm" onPress={() => goToStore(store)}>
+                            Open {store.name}
+                        </Button>
+                    </Message>
+                </Card>
+            </Body>
+        </>
+    );
+}
+
 /** What was typed and chosen, and the two things that can be done with it. */
 function useMigrationSteps(run: MigrationRun | null) {
-    const client = useQueryClient();
-    const [typed, setDraft] = useMigrationDraft();
-    const draft = typed ?? (run ? draftOf(run) : emptyDraft);
+    const { account } = useSession();
+    const client = useServerClient();
+    const [typed, setTyped] = useTypedMigration();
+    const draft = typed ? draftFor(account, typed) : run ? draftOf(run) : emptyDraft;
     const show = (next: MigrationRun | null) => client.setQueryData(migrationKey, next);
-    const start = useMutation({ mutationFn: (items: MigrationTarget[] | undefined) => startMigration(toInput(draft, items)), onSuccess: show });
+    const start = useMutation({ mutationFn: (items: MigrationTarget[] | undefined) => startMigration(toInput(account, draft, items)), onSuccess: show });
     const end = useMutation({ mutationFn: endMigration, onSuccess: show });
     const error = start.error ?? end.error;
     return {
         draft,
-        change: (update: Partial<MigrationDraft>) => setDraft({ ...draft, ...update }),
+        change: (update: Partial<MigrationDraft>) => setTyped(withDraft(account, typed, { ...draft, ...update })),
+        changeSource: (source: MigrationDraft["source"]) => setTyped(withSource(draft, source)),
         start,
         end,
         backToForm: () => {
             // The form then shows what is known about the source, also when that came from the server.
-            setDraft(draft);
+            setTyped(withDraft(account, typed, draft));
             end.mutate();
         },
         problem: error && toProblem(error).text,
@@ -90,10 +125,8 @@ const Problem = ({ text }: { text: string }) => (
 );
 
 function SourceForm({ run }: { run: MigrationRun | null }) {
-    const { draft, change, start, problem } = useMigrationSteps(run);
+    const { draft, change, changeSource, start, problem } = useMigrationSteps(run);
     const { source, options } = draft;
-    // Decisions about another source say nothing about this one.
-    const changeSource = (next: typeof source) => change({ source: next, choices: {}, buckets: {}, added: [] });
     const option = (name: keyof typeof options, label: string, hint: string) => (
         <Checkbox label={label} hint={hint} isSelected={options[name]} onChange={(isOn) => change({ options: { ...options, [name]: isOn } })} />
     );
@@ -266,7 +299,7 @@ const useNeedsKeys = (steps: Steps): boolean => useState(!hasKeys(steps.draft.so
 function Plan({ run, steps }: { run: MigrationRun; steps: Steps }) {
     const { draft, change, start, end, backToForm, problem } = steps;
     const needsKeys = useNeedsKeys(steps);
-    const stored = { container: useStored("container"), queue: useStored("queue"), table: useStored("table"), share: useStored("share") };
+    const stored = useStored();
     const rows = review(run.items, draft.choices, stored);
     const targets = toTargets(rows, draft.buckets);
     const isWrong = rows.some((row) => row.isWrong);
@@ -302,24 +335,13 @@ function Plan({ run, steps }: { run: MigrationRun; steps: Steps }) {
     );
 }
 
-/** The names that exist here, for one kind. Undefined until all of them are known. */
-function useStored(kind: ItemKind): ReadonlySet<string> | undefined {
-    const { account } = useSession();
-    const resource = resourceKindOf[kind];
-    const { data } = useQuery({
-        queryKey: resourceKey(resource, "all", "stored"),
-        queryFn: async ({ signal }) => {
-            const names = new Set<string>();
-            let next: string | undefined;
-            do {
-                const page = await resourceTypes[resource].list(account, "", next, signal);
-                for (const { name } of page.items) names.add(sameName(kind, name));
-                next = page.next;
-            } while (next);
-            return names;
-        },
-    });
-    return data;
+const itemKinds: ItemKind[] = ["container", "queue", "table", "share"];
+const storedKinds = itemKinds.map((kind) => resourceKindOf[kind]);
+
+/** The names that exist here, for every kind. Undefined until all of one kind are known. */
+function useStored(): Record<ItemKind, ReadonlySet<string> | undefined> {
+    const names = useNames(useSession().account, storedKinds).lists;
+    return Object.fromEntries(itemKinds.map((kind, index) => [kind, names[index] && new Set(names[index].map((name) => sameName(kind, name)))])) as ReturnType<typeof useStored>;
 }
 
 function Actions({ run, steps }: { run: MigrationRun; steps: Steps }) {

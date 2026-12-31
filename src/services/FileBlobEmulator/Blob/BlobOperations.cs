@@ -7,12 +7,12 @@ internal static class BlobOperations
 {
     private const string AnyAccount = "rwdlacuptfxiy";
 
-    public static readonly Operation GetAccountInfo = new("GetAccountInfo", "r", "sco", AnyAccount);
-    public static readonly Operation ListContainers = new("ListContainers", "", "s", "l");
-    public static readonly Operation Batch = new("Batch", "", "sco", "", ContainerSasOnly: true) { AnyPermission = true };
-    public static readonly Operation FindByTags = new("FindBlobsByTags", "", "so", "f");
+    public static readonly Operation GetAccountInfo = new("GetAccountInfo", "r", "sco", AnyAccount) { HandlerChecksRights = true };
+    public static readonly Operation ListContainers = new("ListContainers", "", "s", "l") { HandlerChecksRights = true };
+    public static readonly Operation Batch = new("Batch", "", "sco", "", ContainerSasOnly: true) { AnyPermission = true, HandlerChecksRights = true };
+    public static readonly Operation FindByTags = new("FindBlobsByTags", "", "so", "f") { HandlerChecksRights = true };
 
-    public static readonly Operation CreateContainer = new("CreateContainer", "", "c", "cw", IsWrite: true);
+    public static readonly Operation CreateContainer = new("CreateContainer", "", "c", "cw", IsWrite: true) { AlreadyExistsCode = "ContainerAlreadyExists" };
     public static readonly Operation GetContainer = new("GetContainerProperties", "", "c", "r", PublicAccess.Container);
     public static readonly Operation DeleteContainer = new("DeleteContainer", "", "c", "d", IsWrite: true);
     public static readonly Operation RestoreContainer = new("RestoreContainer", "", "c", "w", IsWrite: true);
@@ -39,7 +39,7 @@ internal static class BlobOperations
     public static readonly Operation BreakBlobLease = new("BreakBlobLease", "wd", "o", "wd", IsWrite: true);
     public static readonly Operation DeleteBlob = new("DeleteBlob", "d", "o", "d", IsWrite: true);
     public static readonly Operation DeleteVersion = new("DeleteBlobVersion", "x", "o", "x", IsWrite: true);
-    public static readonly Operation ProtectBlob = new("ProtectBlob", "i", "o", "i", IsWrite: true);
+    public static readonly Operation ProtectBlob = new("ProtectBlob", "i", "o", "i", IsWrite: true) { Role = Role.Manager };
 
     // Data Lake. An account SAS has no letters for moving, owners and permissions.
     public static readonly Operation ListPaths = new("ListPaths", "l", "c", "l", ContainerSasOnly: true) { ListsDirectory = true };

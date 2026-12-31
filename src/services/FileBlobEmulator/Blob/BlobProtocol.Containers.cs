@@ -19,10 +19,10 @@ public sealed partial class BlobProtocol
         var name = request.Resource!;
         if (!SystemContainers.Contains(name))
             ResourceName.Check(name);
-        var row = new ContainerRow(0, name, storage.NextETag(), request.Now, MetadataOf(request), PublicAccessOf(request), [], null);
+        var row = new ContainerRow(0, request.Key, storage.NextETag(), request.Now, MetadataOf(request), PublicAccessOf(request), [], null);
         await storage.Database.WriteAsync(db =>
         {
-            if (db.FindContainer(name) is not null)
+            if (db.FindContainer(row.Key) is not null)
                 throw new StorageException(409, "ContainerAlreadyExists", "The specified container already exists.");
             db.InsertContainer(row);
         });
@@ -34,7 +34,7 @@ public sealed partial class BlobProtocol
 
     private async Task<ContainerRow> ReadContainerAsync(StorageRequest request)
     {
-        var row = await storage.Database.ReadAsync(db => db.GetContainer(request.Resource));
+        var row = await storage.Database.ReadAsync(db => db.GetContainer(request.Key));
         Lease.CheckRead(row.Lease, request.Header("x-ms-lease-id"), "Container", request.Now);
         var headers = request.Http.Response.Headers;
         WriteVersionHeaders(request.Http.Response, row.ETag, row.LastModified);
@@ -55,9 +55,15 @@ public sealed partial class BlobProtocol
             if (db.HasProtectedBlobs(row.Id, request.Now))
                 throw new StorageException(409, "ContainerProtectedFromDeletion", "The container has blobs with a legal hold or a retention date and can't be deleted.");
             if (options.ContainerRetentionDays > 0)
-                db.MoveContainer(row.Id, ContainerRow.DeletedName(row.Name, storage.NextTick()), request.Now.AddDays(options.ContainerRetentionDays));
+            {
+                db.MoveContainer(row.Id, row.Key.Store.Resource(ContainerRow.DeletedName(row.Name, storage.NextTick())),
+                    request.Now.AddDays(options.ContainerRetentionDays));
+            }
             else
+            {
                 db.DeleteContainer(row.Id);
+            }
+
             return null;
         });
         request.Http.Response.StatusCode = 202;
@@ -70,13 +76,15 @@ public sealed partial class BlobProtocol
             ResourceName.Check(name);
         var deletedName = request.Header(DeletedNameHeader) ?? throw StorageException.MissingHeader(DeletedNameHeader);
         var version = request.Header(DeletedVersionHeader) ?? throw StorageException.MissingHeader(DeletedVersionHeader);
+        // It can come back under another name, which must not open what the caller could not reach before.
+        RequestAuthenticator.RequireRole(grant, request, deletedName, Role.Manager);
         await storage.Database.WriteAsync(db =>
         {
-            if (db.FindContainer(name) is not null)
+            if (db.FindContainer(request.Key) is not null)
                 throw new StorageException(409, "ContainerAlreadyExists", "The specified container already exists.");
-            var deleted = db.FindDeletedContainer(deletedName, version, request.Now) ??
+            var deleted = db.FindDeletedContainer(request.Store.Resource(deletedName), version, request.Now) ??
                           throw new StorageException(409, "ContainerNotFound", "There is no deleted container with this name and version that can be restored.");
-            db.MoveContainer(deleted.Id, name, null);
+            db.MoveContainer(deleted.Id, request.Key, null);
         });
         request.Http.Response.StatusCode = 201;
     }
@@ -89,7 +97,7 @@ public sealed partial class BlobProtocol
 
     private async Task GetContainerAcl(StorageRequest request, Grant grant)
     {
-        var row = await storage.Database.ReadAsync(db => db.GetContainer(request.Resource));
+        var row = await storage.Database.ReadAsync(db => db.GetContainer(request.Key));
         Lease.CheckRead(row.Lease, request.Header("x-ms-lease-id"), "Container", request.Now);
         WriteVersionHeaders(request.Http.Response, row.ETag, row.LastModified);
         if (row.PublicAccess is not null)
@@ -108,7 +116,7 @@ public sealed partial class BlobProtocol
     {
         var (row, result) = await storage.Database.WriteAsync(db =>
         {
-            var current = db.GetContainer(request.Resource);
+            var current = db.GetContainer(request.Key);
             Conditions.FromRequest(request).CheckWrite(current.ETag, current.LastModified, _ => false);
             var outcome = ApplyLease(request, current.Lease);
             // A lease does not change the ETag or the modification time.
@@ -125,7 +133,7 @@ public sealed partial class BlobProtocol
     {
         var saved = await storage.Database.WriteAsync(db =>
         {
-            var row = db.GetContainer(request.Resource);
+            var row = db.GetContainer(request.Key);
             Conditions.FromRequest(request).CheckWrite(row.ETag, row.LastModified, _ => false);
             var leaseId = request.Header("x-ms-lease-id");
             var deleting = HttpMethods.IsDelete(request.Method);

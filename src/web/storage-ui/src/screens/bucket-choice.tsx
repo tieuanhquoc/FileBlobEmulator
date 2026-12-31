@@ -13,12 +13,16 @@ import { showDone } from "@/lib/toast";
 // Belongs to the containers, so it is loaded again together with them.
 const bucketsKey = resourceKey("containers", "all", "buckets");
 
-/** Whether containers can have a bucket of their own. */
-export const useHasBuckets = (): boolean => useSession().content === "S3";
+/** Whether containers can have a bucket of their own, and this person can choose it. */
+export function useHasBuckets(): boolean {
+    const { content, isAdmin } = useSession();
+    return content === "S3" && isAdmin;
+}
 
 function useBuckets() {
+    const { account } = useSession();
     const enabled = useHasBuckets();
-    return useQuery({ queryKey: bucketsKey, queryFn: readBuckets, enabled });
+    return useQuery({ queryKey: bucketsKey, queryFn: () => readBuckets(account), enabled });
 }
 
 export function BucketCell({ container }: { container: string }) {
@@ -54,11 +58,12 @@ export function BucketField({ value, onChange, hint, problem }: BucketFieldProps
 }
 
 function BucketForm({ container, saved }: { container: string; saved: string }) {
+    const { account } = useSession();
     const client = useQueryClient();
     const [bucket, setBucket] = useState(saved);
     const wanted = bucket.trim();
     const change = useMutation({
-        mutationFn: () => chooseBucket(container, wanted),
+        mutationFn: () => chooseBucket(account, container, wanted),
         onSuccess: (buckets: Buckets) => {
             client.setQueryData(bucketsKey, buckets);
             // Naming the default one is the same as leaving the field empty.
@@ -89,7 +94,7 @@ function BucketForm({ container, saved }: { container: string; saved: string }) 
     );
 }
 
-/** Shows nothing when the server keeps content on its disk. */
+/** Shows nothing when there is no bucket to choose. */
 export function BucketSection({ container }: { container: string }) {
     const { data, error } = useBuckets();
     if (error) return <p className="text-sm text-error-primary">{toProblem(error).text}</p>;

@@ -18,32 +18,42 @@ internal static class ShareRepository
     // Full access for the system, administrators and signed-in users, like a new share of the service.
     private const string RootPermission = "O:SYG:SYD:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;AU)";
 
-    public static ShareRow? FindShare(this Db db, string name, string? snapshot = null) => db.First(
+    public static ShareRow? FindShare(this Db db, ResourceKey key, string? snapshot = null) => db.First(
         $"SELECT {ShareRow.Columns} FROM shares WHERE name = ?1 AND snapshot = ?2",
-        ShareRow.Map, db.Key(name), db.Key(snapshot ?? Schema.BaseBlob));
+        ShareRow.Map, db.Key(key.Stored), db.Key(snapshot ?? Schema.BaseBlob));
 
-    public static ShareRow GetShare(this Db db, string? name, string? snapshot = null) => db.FindShare(name ?? "", snapshot) ??
+    public static ShareRow GetShare(this Db db, ResourceKey key, string? snapshot = null) => db.FindShare(key, snapshot) ??
         throw new StorageException(404, "ShareNotFound", "The specified share does not exist.");
 
     /// <summary>Snapshots of a share, oldest first, without the share itself.</summary>
-    public static List<ShareRow> ShareSnapshots(this Db db, string name) => db.Query(
+    public static List<ShareRow> ShareSnapshots(this Db db, ResourceKey key) => db.Query(
         $"SELECT {ShareRow.Columns} FROM shares WHERE name = ?1 AND snapshot < ?2 ORDER BY snapshot",
-        ShareRow.Map, db.Key(name), db.Key(Schema.BaseBlob));
+        ShareRow.Map, db.Key(key.Stored), db.Key(Schema.BaseBlob));
 
-    /// <summary>Shares after a position in listing order. The snapshots of a share come before the share.</summary>
-    public static List<ShareRow> SharesAfter(this Db db, string prefix, string name, string snapshot, bool snapshots, int count) =>
+    /// <summary>Shares of a store after a position in listing order. The snapshots of a share come before the share.</summary>
+    /// <param name="db">Any connection.</param>
+    /// <param name="store">The store.</param>
+    /// <param name="prefix">What the names start with.</param>
+    /// <param name="after">Name and snapshot of the last one of the page before.</param>
+    /// <param name="snapshots">Whether snapshots are listed.</param>
+    /// <param name="count">Most rows to return.</param>
+    /// <param name="isVisible">Whether the caller may see a share of this name. The others do not count.</param>
+    public static List<ShareRow> SharesAfter(
+        this Db db, StoreScope store, string prefix, (string Name, string Snapshot) after, bool snapshots, int count, Func<string, bool> isVisible) =>
         KeyOrder.Pages<ShareRow>((last, size) => db.Query(
                 $"""
                 SELECT {ShareRow.Columns} FROM shares
                 WHERE name >= ?1 AND (name > ?2 OR (name = ?2 AND snapshot > ?3)) AND (?4 = 1 OR snapshot = ?5)
                 ORDER BY name, snapshot LIMIT ?6
-                """, ShareRow.Map, db.Key(prefix), db.Key(last?.Name ?? name), db.Key(last?.Snapshot ?? snapshot), snapshots ? 1L : 0L,
-                db.Key(Schema.BaseBlob), (long)size), Math.Min(count, KeyOrder.PageSize))
-            .TakeWhile(row => row.Name.StartsWith(prefix, StringComparison.Ordinal)).Take(count).ToList();
+                """, ShareRow.Map, db.Key(store.Prefix + prefix), db.Key(last?.Key.Stored ?? store.Prefix + after.Name),
+                db.Key(last?.Snapshot ?? after.Snapshot), snapshots ? 1L : 0L, db.Key(Schema.BaseBlob), (long)size), Math.Min(count, KeyOrder.PageSize))
+            .TakeWhile(row => row.Key.Stored.StartsWith(store.Prefix + prefix, StringComparison.Ordinal))
+            .Where(row => row.Key.Store == store && isVisible(row.Name)).Take(count).ToList();
 
     /// <summary>Adds a share with an empty root directory.</summary>
     public static void CreateShare(this WriteDb db, ShareRow row)
     {
+        db.RequireStore(row.Key.Store);
         row = db.InsertShare(row);
         var state = new ItemState
         {
@@ -191,7 +201,7 @@ internal static class ShareRepository
             """
             INSERT INTO shares(name, snapshot, etag, last_modified, metadata, quota, state, acl, lease)
             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-            """, db.Key(row.Name), db.Key(row.Snapshot), row.ETag, row.LastModified.Ticks, Json.Save(row.Metadata), row.Quota,
+            """, db.Key(row.Key.Stored), db.Key(row.Snapshot), row.ETag, row.LastModified.Ticks, Json.Save(row.Metadata), row.Quota,
             Json.Save(row.State), AccessPolicies.Save(row.Policies), Lease.Save(row.Lease))
     };
 }

@@ -1,3 +1,5 @@
+using FileBlobEmulator.Http;
+
 namespace FileBlobEmulator.Auth;
 
 public enum PublicAccess
@@ -51,4 +53,42 @@ public sealed record Operation(
 
     /// <summary>Batch parts carry their own authorization, so any valid token may open the envelope.</summary>
     public bool AnyPermission { get; init; }
+
+    /// <summary>
+    /// Allowed for everyone who can reach something in the service, because the handler looks at the rights itself. A list
+    /// has only what the caller can reach, and the parts of a batch are checked one by one.
+    /// </summary>
+    public bool HandlerChecksRights { get; init; }
+
+    /// <summary>The container, queue, table or share that is meant, when the path does not start with its name.</summary>
+    public string? Target { get; init; }
+
+    /// <summary>
+    /// Error code for a client that may not create something which is there already. Many clients create what they need at
+    /// every start and go on after this answer.
+    /// </summary>
+    public string? AlreadyExistsCode { get; init; }
+
+    // Legal hold, owner and permissions.
+    private const string ManagerLetters = "iop";
+
+    private readonly Role? _role;
+
+    /// <summary>
+    /// The role that a user needs. It follows from the rest, so that a new operation cannot be without one: what an account
+    /// SAS never allows and changes of a container or of the service itself are for managers.
+    /// </summary>
+    public Role Role
+    {
+        get => _role ?? this switch
+        {
+            { AnyPermission: true } => Role.Reader,
+            { AccountSas: "" } => Role.Manager,
+            _ when AlsoNeeds.Any(letter => ManagerLetters.Contains(letter, StringComparison.Ordinal)) => Role.Manager,
+            { IsWrite: true, ResourceTypes: "s" or "c", ContainerSasOnly: false } => Role.Manager,
+            { IsWrite: true } => Role.Writer,
+            _ => Role.Reader
+        };
+        init => _role = value;
+    }
 }

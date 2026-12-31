@@ -20,7 +20,7 @@ public sealed partial class BlobProtocol
         var retention = await RetentionAsync(request);
         await storage.Database.WriteAsync(db =>
         {
-            var container = db.GetContainer(request.Resource);
+            var container = db.GetContainer(request.Key);
             db.FindLiving(container.Id, path, request.Now);
             var target = GetPath(db, container, path);
             CheckPathWrite(request, target);
@@ -105,15 +105,14 @@ public sealed partial class BlobProtocol
             throw StorageException.InvalidQuery("mode", request.Query("mode"));
         var (source, from) = await OpenMoveSourceAsync(request, grant);
         var to = RequiredPath(request);
-        var sameContainer = string.Equals(source.Resource, request.Resource, StringComparison.Ordinal);
-        if (sameContainer && (to + "/").StartsWith(from + "/", StringComparison.Ordinal))
+        if (source.Key == request.Key &&(to + "/").StartsWith(from + "/", StringComparison.Ordinal))
             throw new StorageException(409, "InvalidRenameSourcePath", "A path can't be moved to itself or into itself.");
         var metadata = request.SentHeader(PathHeaders.Properties) is null ? null : MetadataOf(request);
         var retention = await RetentionAsync(request);
 
         var saved = await storage.Database.WriteAsync(db =>
         {
-            var (fromContainer, toContainer) = (db.GetContainer(source.Resource), db.GetContainer(request.Resource));
+            var (fromContainer, toContainer) = (db.GetContainer(source.Key), db.GetContainer(request.Key));
             var moved = FindPath(db, fromContainer, from) ??
                         throw new StorageException(404, "SourcePathNotFound", "The source path for a rename operation does not exist.");
             Lease.CheckWrite(moved.Lease, request.Header(SourceLeaseIdHeader), "Blob", request.Now);
@@ -155,7 +154,7 @@ public sealed partial class BlobProtocol
             throw StorageException.InvalidHeader(PathHeaders.RenameSource, text);
         // It should start with the file system. The SDK for Go sends the path of its URL, and here that starts with the account.
         if (!request.IsHostStyle && text.StartsWith($"/{request.Account}/", StringComparison.Ordinal) &&
-            await storage.Database.ReadAsync(db => db.FindContainer(request.Account)) is null)
+            await storage.Database.ReadAsync(db => db.FindContainer(request.Store.Resource(request.Account))) is null)
             text = text[(request.Account.Length + 1)..];
         return request.Endpoint + text;
     }

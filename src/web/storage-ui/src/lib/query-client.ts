@@ -1,26 +1,38 @@
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 import { toProblem } from "@/api/problem";
+import type { SignedIn } from "@/api/session";
+import { sessionClient, sessionKey } from "./session-client";
 
-export const sessionKey = ["session"];
+/** Tells the other windows that somebody has signed in or out, because they all share one session. */
+const windows = new BroadcastChannel("session");
 
-/** Shows the sign-in page and drops what was loaded. The session itself has to stay, because the page is watching it. */
-export function endSession(client: QueryClient): void {
-    client.setQueryData(sessionKey, null);
-    client.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== sessionKey[0] });
+/** Shows what belongs to this person, or the sign-in page for null. Everything that was loaded for somebody else is dropped with the pages behind it. */
+export async function showSession(signedIn: SignedIn | null): Promise<void> {
+    // An answer from before would put the last person back.
+    await sessionClient.cancelQueries({ queryKey: sessionKey });
+    sessionClient.setQueryData(sessionKey, signedIn);
+    windows.postMessage(null);
 }
 
-/** The server forgets everyone when it restarts, and whoever was away for long.Whatever request notices it first leads back to signing in. */
-export function checkSession(client: QueryClient, error: unknown): void {
-    if (toProblem(error).status === 401) endSession(client);
+/** For a change of the stores or permissions, which are a part of the session. */
+export const refreshSession = (): Promise<void> => sessionClient.invalidateQueries({ queryKey: sessionKey });
+
+export const followOtherWindows = (): void => void (windows.onmessage = () => void refreshSession());
+
+/**
+ * The server forgets everyone when it restarts, and whoever was away for long. It also refuses this page when somebody
+ * else has signed in meanwhile, or when it thinks that a person has more access than is left. Asking again who is signed
+ * in is right for all of them.
+ */
+export function checkSession(error: unknown): void {
+    const { status } = toProblem(error);
+    if (status === 401 || status === 403) void refreshSession();
 }
 
 /** Queries and mutations check the session themselves. Requests made in another way have to call checkSession. */
-export function createQueryClient(): QueryClient {
-    const onError = (error: unknown) => checkSession(client, error);
-    const client: QueryClient = new QueryClient({
-        queryCache: new QueryCache({ onError }),
-        mutationCache: new MutationCache({ onError }),
+export const createClient = (): QueryClient =>
+    new QueryClient({
+        queryCache: new QueryCache({ onError: checkSession }),
+        mutationCache: new MutationCache({ onError: checkSession }),
         defaultOptions: { queries: { retry: false, staleTime: 10_000 } },
     });
-    return client;
-}

@@ -205,21 +205,13 @@ async function changeNames(page: Page, server: StorageServer, url: string): Prom
     expect((await namesIn(server, share)).sort()).toEqual(["five.bin", "taken.txt"]);
 }
 
-/** Like `signIn`, at another address of the server. */
-async function signInAt(page: Page, server: StorageServer, url: string): Promise<void> {
-    await page.goto(url);
-    await page.getByLabel("Account key or connection string").fill(server.key);
-    await page.getByRole("button", { name: "Sign in" }).click();
-    await expect(page.getByRole("heading", { name: "Containers", level: 1 })).toBeVisible();
-}
-
 test.describe("folders and files are created, renamed, moved and deleted", () => {
     test("on localhost", async ({ storage: page, server }) => changeNames(page, server, server.url));
 
     test("on an address that is not localhost", async ({ page, server }) => {
         test.skip(server.byPath, "The page has only the name of the gateway.");
         const url = server.url.replace("localhost", "storage.test");
-        await signInAt(page, server, url);
+        await signIn(page, server, url);
         await changeNames(page, server, url);
     });
 
@@ -229,7 +221,7 @@ test.describe("folders and files are created, renamed, moved and deleted", () =>
         const url = `http://storage.localhost:${port}`;
         await own.start({ GATEWAY_ROUTING: "host", GATEWAY_URL: url, GATEWAY_PORT: String(port) });
         try {
-            await signInAt(page, own, url);
+            await signIn(page, own, url);
             await changeNames(page, own, url);
         } finally {
             await own.stop();

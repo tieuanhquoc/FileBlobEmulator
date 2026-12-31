@@ -27,8 +27,8 @@ internal static class StoreCommands
             ["backup", var target] => await StoreBackup.RunAsync(ServerOptions.FromEnvironment().Storage, target, loggers),
             ["check-backup", var source] => await BackupCheck.RunAsync(source, null, loggers.CreateLogger(nameof(BackupCheck))),
             ["check-backup", var source, var name] => await BackupCheck.RunAsync(source, name, loggers.CreateLogger(nameof(BackupCheck))),
-            ["restore", var source] => await StoreRestore.RunAsync(ServerOptions.FromEnvironment().Storage, source, null, loggers),
-            ["restore", var source, var name] => await StoreRestore.RunAsync(ServerOptions.FromEnvironment().Storage, source, name, loggers),
+            ["restore", var source] => await RestoreAsync(ServerOptions.FromEnvironment(), source, null, loggers),
+            ["restore", var source, var name] => await RestoreAsync(ServerOptions.FromEnvironment(), source, name, loggers),
             // Without this, a command with a missing argument would start a server.
             ["verify" or "backup" or "check-backup" or "restore", ..] => throw new ConfigurationException(
                 "Usage: verify, backup <directory>, check-backup <directory> [name], restore <directory> [name]"),
@@ -36,4 +36,7 @@ internal static class StoreCommands
         };
         return isGood switch { null => null, true => 0, false => 1 };
     }
+
+    private static Task<bool> RestoreAsync(ServerOptions options, string source, string? name, ILoggerFactory loggers) =>
+        StoreRestore.RunAsync(options.Storage, options.Account.Name, source, name, loggers);
 }

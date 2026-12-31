@@ -1,4 +1,5 @@
 using System.Data.Common;
+using FileBlobEmulator.Storage.Metadata;
 
 namespace FileBlobEmulator.Storage.Content;
 
@@ -24,8 +25,8 @@ public sealed record ChunkAddress(string Id, long? Place, string? Key)
 /// Later the content can belong to other blobs as well, or to one with another name.
 /// </summary>
 /// <param name="IsShare">In a file share and not in a container.</param>
-/// <param name="Root">Name of the container or share.</param>
+/// <param name="Root">The container or share.</param>
 /// <param name="Path">Name of the blob, or path of the file.</param>
 /// <param name="IsWhole">All of the blob, and not a block, a page or another piece of it.</param>
 /// <param name="IsFolder">The path is a directory, and the content only makes it visible, see <see cref="ChunkStore.ShowsNames"/>.</param>
-public sealed record ContentOwner(bool IsShare, string Root, string Path, bool IsWhole, bool IsFolder = false);
+public sealed record ContentOwner(bool IsShare, ResourceKey Root, string Path, bool IsWhole, bool IsFolder = false);

@@ -5,6 +5,7 @@ import { Button } from "@/components/base/buttons/button";
 import { Input } from "@/components/base/input/input";
 import { withParents } from "@/lib/migration";
 import { isPathPart, nameRules } from "@/lib/names";
+import { useSession } from "@/lib/session-context";
 import { FormDialog } from "@/ui/form-dialog";
 import { BucketField, useHasBuckets } from "./bucket-choice";
 import { FolderBrowser } from "./folder-browser";
@@ -30,6 +31,7 @@ interface PlaceDialogProps {
 
 /** Asks for a container and a folder in it. New ones are only written down here, the copy creates them. */
 export function PlaceDialog({ name, start, added: addedBefore, buckets: bucketsBefore, isNew, onChoose, onClose }: PlaceDialogProps) {
+    const { account } = useSession();
     const hasBuckets = useHasBuckets();
     // A name that cannot be used here is no container to open.
     const [place, setPlace] = useState<Place | undefined>(nameRules.containers.allows(start.container) ? start : undefined);
@@ -71,7 +73,7 @@ export function PlaceDialog({ name, start, added: addedBefore, buckets: bucketsB
             return "keep open" as const;
         }
         const bucket = (isNewContainer && buckets[place.container]?.trim()) || "";
-        if (bucket) await checkBucket(bucket);
+        if (bucket) await checkBucket(account, bucket);
         onChoose({ place: place!, bucket, added });
     };
 

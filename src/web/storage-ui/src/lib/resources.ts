@@ -4,6 +4,7 @@ import type { QueryKey } from "@tanstack/react-query";
 import { createContainer, deleteContainer, listContainers, type Access, type Page } from "@/api/blobs";
 import { createQueue, deleteQueue, listQueues } from "@/api/queues";
 import { createShare, deleteShare, listShares } from "@/api/shares";
+import type { Service } from "@/api/session";
 import { createTable, deleteTable, listTables } from "@/api/tables";
 import type { ResourceKind } from "./names";
 
@@ -17,6 +18,8 @@ export interface Resource {
 }
 
 interface ResourceType {
+    /** Which service of the store has them. */
+    service: Service;
     one: string;
     many: string;
     title: string;
@@ -30,6 +33,7 @@ interface ResourceType {
 /** What the services have in common: things with a name that can be listed, created and deleted. */
 export const resourceTypes: Record<ResourceKind, ResourceType> = {
     containers: {
+        service: "blob",
         one: "container",
         many: "containers",
         title: "Containers",
@@ -49,6 +53,7 @@ export const resourceTypes: Record<ResourceKind, ResourceType> = {
         delete: deleteContainer,
     },
     shares: {
+        service: "file",
         one: "file share",
         many: "file shares",
         title: "File shares",
@@ -59,6 +64,7 @@ export const resourceTypes: Record<ResourceKind, ResourceType> = {
         delete: deleteShare,
     },
     queues: {
+        service: "queue",
         one: "queue",
         many: "queues",
         title: "Queues",
@@ -69,6 +75,7 @@ export const resourceTypes: Record<ResourceKind, ResourceType> = {
         delete: deleteQueue,
     },
     tables: {
+        service: "table",
         one: "table",
         many: "tables",
         title: "Tables",

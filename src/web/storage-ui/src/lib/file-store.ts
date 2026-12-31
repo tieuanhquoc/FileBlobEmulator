@@ -12,6 +12,8 @@ export type StoreKind = keyof typeof pathRules;
  * and those of folders have no slash at the end.
  */
 export interface FileStore {
+    /** The store that it is in. */
+    account: string;
     kind: StoreKind;
     name: string;
     /** What a file is called here. */
@@ -36,7 +38,7 @@ export interface FileStore {
 export const storeKey = (kind: StoreKind, name: string, ...rest: unknown[]): QueryKey => resourceKey(kind, "one", name, ...rest);
 
 export function openStore(account: string, kind: StoreKind, name: string): FileStore {
-    const common = { kind, name, rule: pathRules[kind], key: (...rest: unknown[]) => storeKey(kind, name, ...rest) };
+    const common = { account, kind, name, rule: pathRules[kind], key: (...rest: unknown[]) => storeKey(kind, name, ...rest) };
     if (kind === "containers") {
         return {
             ...common,

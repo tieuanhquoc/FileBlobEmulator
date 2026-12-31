@@ -3,7 +3,7 @@ import { BadgeWithDot } from "@/components/base/badges/badges";
 import { RadioButton, RadioGroup } from "@/components/base/radio-buttons/radio-buttons";
 
 const choices: { id: Access; label: string; text: string }[] = [
-    { id: "none", label: "Private", text: "Only with the account key, a SAS link or a token." },
+    { id: "none", label: "Private", text: "Only for users with access, and with a key, a SAS link or a token." },
     { id: "blob", label: "Public blobs", text: "Anyone with the address of a blob can read it." },
     { id: "container", label: "Public container", text: "Anyone can read and list all blobs." },
 ];

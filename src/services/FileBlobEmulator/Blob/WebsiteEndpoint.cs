@@ -1,17 +1,20 @@
 using FileBlobEmulator.Auth;
 using FileBlobEmulator.Http;
 using FileBlobEmulator.Storage;
+using FileBlobEmulator.Storage.Metadata;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace FileBlobEmulator.Blob;
 
 /// <summary>
 /// The port of the static website. Everyone who can reach it can read the container $web, whatever its access level
-/// is, and nothing else. Nothing in the request counts besides the path and the headers of plain HTTP.
+/// is, and nothing else. Nothing in the request counts besides the path and the headers of plain HTTP. Only the main store
+/// has a website, because the port does not say which store is meant.
 /// </summary>
 internal sealed class WebsiteEndpoint(
-    StorageEngine storage, StorageAccount account, ServiceProperties properties, BlobProtocol blobs, ILogger<WebsiteEndpoint> logger)
+    StorageEngine storage, Accounts accounts, ServiceProperties properties, BlobProtocol blobs, ILogger<WebsiteEndpoint> logger)
 {
+    private static readonly ResourceKey Container = StoreScope.Main.Resource(Website.Container);
     private static readonly string[] Conditions = ["Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"];
 
     public async Task HandleAsync(HttpContext http)
@@ -52,7 +55,7 @@ internal sealed class WebsiteEndpoint(
             return;
         }
 
-        if (await properties.WebsiteAsync() is not { } website)
+        if (await properties.WebsiteAsync(StoreScope.Main) is not { } website)
         {
             await SayAsync(http, 404, "The static website of this account is turned off. Turn it on in the properties of the Blob service.");
             return;
@@ -69,7 +72,7 @@ internal sealed class WebsiteEndpoint(
         var file = path.Length == 0 || path.EndsWith('/') ? website.IndexDocument is { } index ? path + index : null : path;
         if (await FindAsync(file, website.DefaultDocument) is { } found)
         {
-            await blobs.ServeAsync(StorageRequest.ForBlob(http, account.Name, Website.Container, found));
+            await blobs.ServeAsync(StorageRequest.ForBlob(http, accounts.Current, Container,found));
             return;
         }
 
@@ -83,12 +86,12 @@ internal sealed class WebsiteEndpoint(
         foreach (var name in Conditions)
             http.Request.Headers.Remove(name);
         http.Response.StatusCode = 404;
-        await blobs.ServeAsync(StorageRequest.ForBlob(http, account.Name, Website.Container, notFound));
+        await blobs.ServeAsync(StorageRequest.ForBlob(http, accounts.Current, Container,notFound));
     }
 
     /// <summary>The first of these files that exists. A directory of Data Lake is no file.</summary>
     private async Task<string?> FindAsync(params string?[] names) => await storage.Database.ReadAsync(db =>
-        db.FindContainer(Website.Container) is { } container
+        db.FindContainer(Container) is { } container
             ? names.FirstOrDefault(name => name is not null && db.FindBlob(container.Id, name) is { IsDirectory: false })
             : null);
 

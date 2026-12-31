@@ -31,8 +31,8 @@ public sealed partial class ShareProtocol
         var limit = MaxResults(request);
         // No deleted shares are kept.
         var includes = Includes(request, "metadata", "snapshots", "deleted");
-        var rows = await storage.Database.ReadAsync(db => db.SharesAfter(
-            prefix, marker[0], marker.ElementAtOrDefault(1) ?? Schema.BaseBlob, includes.Contains("snapshots"), limit + 1));
+        var rows = await storage.Database.ReadAsync(db => db.SharesAfter(request.Store, prefix,
+            (marker[0], marker.ElementAtOrDefault(1) ?? Schema.BaseBlob), includes.Contains("snapshots"), limit + 1, grant.Sees(request)));
         var last = rows.Count > limit ? rows[limit - 1] : null;
         await XmlBody.WriteAsync(request.Http, 200, new XElement("EnumerationResults",
             new XAttribute("ServiceEndpoint", request.Endpoint + "/"),
@@ -59,15 +59,14 @@ public sealed partial class ShareProtocol
 
     private async Task CreateShare(StorageRequest request, Grant grant)
     {
-        var name = request.Resource!;
-        ResourceName.Check(name);
+        ResourceName.Check(request.Resource!);
         if (request.Header("x-ms-enabled-protocols") is { Length: > 0 } protocols && !protocols.Equals("SMB", StringComparison.OrdinalIgnoreCase))
             throw StorageException.NotImplemented($"The share protocol '{protocols}'");
-        var row = new ShareRow(0, name, Schema.BaseBlob, storage.NextETag(), request.Now, request.Metadata(), Quota(request) ?? DefaultQuota,
+        var row = new ShareRow(0, request.Key, Schema.BaseBlob, storage.NextETag(), request.Now, request.Metadata(), Quota(request) ?? DefaultQuota,
             new ShareState { Tier = Tier(request) }, [], null);
         await storage.Database.WriteAsync(db =>
         {
-            if (db.FindShare(name) is not null)
+            if (db.FindShare(row.Key) is not null)
                 throw new StorageException(409, "ShareAlreadyExists", "The specified share already exists.");
             db.CreateShare(row);
         });
@@ -100,10 +99,10 @@ public sealed partial class ShareProtocol
             throw StorageException.InvalidHeader("x-ms-delete-snapshots", mode);
         await storage.Database.WriteAsync(db =>
         {
-            var row = db.GetShare(request.Resource, snapshot);
+            var row = db.GetShare(request.Key,snapshot);
             Conditions.FromRequest(request).CheckWrite(row.ETag, row.LastModified, _ => false);
             Lease.CheckWrite(row.Lease, request.Header("x-ms-lease-id"), "Share", request.Now);
-            var snapshots = snapshot is null ? db.ShareSnapshots(row.Name) : [];
+            var snapshots = snapshot is null ? db.ShareSnapshots(row.Key) : [];
             if (snapshots.Count > 0 && !withSnapshots)
                 throw new StorageException(409, "ShareHasSnapshots", "The specified share has snapshots and the operation requires no snapshots.");
             foreach (var old in snapshots)
@@ -162,7 +161,7 @@ public sealed partial class ShareProtocol
         var saved = await storage.Database.WriteAsync(db =>
         {
             var row = ShareForWrite(db, request);
-            var snapshots = db.ShareSnapshots(row.Name);
+            var snapshots = db.ShareSnapshots(row.Key);
             if (snapshots.Count >= MaxSnapshots)
                 throw new StorageException(409, "ShareSnapshotCountExceeded", $"A share can have at most {MaxSnapshots} snapshots.");
             // The time is the identity of the snapshot, so two in the same tick need different ones.
@@ -185,7 +184,7 @@ public sealed partial class ShareProtocol
     {
         var (row, result) = await storage.Database.WriteAsync(db =>
         {
-            var current = db.GetShare(request.Resource, request.MomentQuery(SnapshotParameter));
+            var current = db.GetShare(request.Key,request.MomentQuery(SnapshotParameter));
             Conditions.FromRequest(request).CheckWrite(current.ETag, current.LastModified, _ => false);
             var outcome = ApplyLease(request, current.Lease);
             var changed = current with { Lease = outcome.Lease };
@@ -222,14 +221,14 @@ public sealed partial class ShareProtocol
         const string name = "x-ms-file-permission-key";
         ItemHeaders.RequireTextFormat(request.Header("x-ms-file-permission-format"));
         var key = request.Header(name) ?? throw StorageException.MissingHeader(name);
-        var sddl = await storage.Database.ReadAsync(db => db.FindPermission(db.GetShare(request.Resource, request.MomentQuery(SnapshotParameter)).Id, key)) ??
+        var sddl = await storage.Database.ReadAsync(db => db.FindPermission(db.GetShare(request.Key,request.MomentQuery(SnapshotParameter)).Id, key)) ??
                    throw new StorageException(404, "FilePermissionNotFound", "The specified file permission does not exist.");
         await request.Http.Response.WriteAsJsonAsync(new FilePermission(sddl, "sddl"), JsonNames, request.Aborted);
     }
 
     private async Task<ShareRow> ReadShare(StorageRequest request)
     {
-        var row = await storage.Database.ReadAsync(db => db.GetShare(request.Resource, request.MomentQuery(SnapshotParameter)));
+        var row = await storage.Database.ReadAsync(db => db.GetShare(request.Key,request.MomentQuery(SnapshotParameter)));
         Lease.CheckRead(row.Lease, request.Header("x-ms-lease-id"), "Share", request.Now);
         return row;
     }

@@ -1,3 +1,5 @@
+import { pageUserHeader } from "@/lib/session-client";
+
 /** An answer of the server that is not a success, for requests that no SDK makes. */
 export class RequestError extends Error {
     constructor(
@@ -16,9 +18,9 @@ export const unknownProblem = "Something went wrong";
 const noAnswer = "REQUEST_SEND_ERROR";
 
 /** Like fetch. When there is no answer, the error has the code that the SDKs use for it, so bugs are not mistaken for that. */
-export async function request(url: string, init: RequestInit): Promise<Response> {
+export async function request(url: string, init: RequestInit & { headers?: Record<string, string> }): Promise<Response> {
     try {
-        return await fetch(url, init);
+        return await fetch(url, { ...init, headers: { ...init.headers, ...pageUserHeader() } });
     } catch (error) {
         throw error instanceof TypeError ? Object.assign(new Error(error.message), { code: noAnswer }) : error;
     }
@@ -53,6 +55,7 @@ const byCode: Record<string, Omit<Problem, "status">> = {
     RenameDestinationParentPathNotFound: { title: "The folder is gone", text: "Someone deleted the folder that this should go to. Nothing was moved." },
     DirectoryNotEmpty: { title: "The folder is not empty", text: "The folder stays, because there is still something in it." },
     LeaseIdMissing: { title: "A lease protects this", text: "An app holds a lease on it. It can be changed when the lease is released or has ended." },
+    AuthorizationPermissionMismatch: { title: "Your role does not allow this", text: "Ask a server admin if you need more access." },
     ConditionNotMet: changedMeanwhile,
     UpdateConditionNotSatisfied: changedMeanwhile,
 };

@@ -310,7 +310,7 @@ public sealed class PathGatewayTests(PathGatewayTests.Server fixture) : IClassFi
         Assert.Contains("path=/_ui;", cookie, StringComparison.OrdinalIgnoreCase);
         var session = await answer.Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(session.GetProperty("goesByPath").GetBoolean());
-        var addresses = session.GetProperty("addresses");
+        var addresses = session.GetProperty("stores")[0].GetProperty("addresses");
         Assert.Equal((Host, Host + "/_queue", Host + "/_table", Host),
             (addresses.GetProperty("blob").GetString(), addresses.GetProperty("queue").GetString(), addresses.GetProperty("table").GetString(), addresses.GetProperty("file").GetString()));
 

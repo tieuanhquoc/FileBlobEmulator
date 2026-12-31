@@ -35,7 +35,7 @@ public sealed partial class BlobProtocol
 
         var (container, items, next) = await storage.Database.ReadAsync(db =>
         {
-            var row = db.GetContainer(request.Resource);
+            var row = db.GetContainer(request.Key);
             var (found, marker) = Collect(db, row.Id, prefix, delimiter, request.Query("startFrom"), DecodeMarker(markerText), select, limit);
             return (row, found, marker);
         });

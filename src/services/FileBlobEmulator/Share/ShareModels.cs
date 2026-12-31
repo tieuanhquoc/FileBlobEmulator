@@ -14,15 +14,17 @@ public sealed record ShareState
 }
 
 public sealed record ShareRow(
-    long Id, string Name, string Snapshot, string ETag, DateTimeOffset LastModified, Dictionary<string, string> Metadata,
+    long Id, ResourceKey Key, string Snapshot, string ETag, DateTimeOffset LastModified, Dictionary<string, string> Metadata,
     long Quota, ShareState State, List<AccessPolicy> Policies, Lease? Lease)
 {
     public const string Columns = "id, name, snapshot, etag, last_modified, metadata, quota, state, acl, lease";
 
+    public string Name => Key.Name;
+
     public bool IsSnapshot => !Snapshot.Equals(Schema.BaseBlob, StringComparison.Ordinal);
 
     public static ShareRow Map(DbDataReader row) => new(
-        row.GetInt64(0), KeyCodec.Read(row, 1), KeyCodec.Read(row, 2), row.GetString(3), Json.Time(row, 4), Json.Map(row.GetString(5)),
+        row.GetInt64(0), ResourceKey.Load(KeyCodec.Read(row, 1)), KeyCodec.Read(row, 2), row.GetString(3), Json.Time(row, 4), Json.Map(row.GetString(5)),
         row.GetInt64(6), Json.Load<ShareState>(row.GetString(7)), AccessPolicies.Load(row.GetString(8)),
         Lease.Load(row.IsDBNull(9) ? null : row.GetString(9)));
 }

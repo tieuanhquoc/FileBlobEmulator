@@ -12,7 +12,7 @@ namespace FileBlobEmulator.Http;
 /// Service properties of every service. Only CORS, the default version, the time to restore deleted blobs and the static
 /// website change behaviour.
 /// </summary>
-public sealed class ServiceProperties(StorageEngine storage)
+public sealed class ServiceProperties(StorageEngine storage, Accounts accounts)
 {
     private const string DeletedPolicy = "DeleteRetentionPolicy";
 
@@ -24,7 +24,9 @@ public sealed class ServiceProperties(StorageEngine storage)
     private static readonly Operation GetStatistics = new("GetServiceStats", "", "s", "r");
 
     // Changes carry a tick that was taken in their transaction, so the last one that was committed wins here too.
-    private readonly ConcurrentDictionary<ServiceKind, (XElement Xml, long Tick)> _cache = new();
+    // The key is that of the row, see KeyOf, and when the store was made. So a new store with the name of a deleted one
+    // never gets its settings, whatever was still running when that was deleted.
+    private readonly ConcurrentDictionary<(string Row, long Creation), (XElement Xml, long Tick)> _cache = new();
 
     /// <summary>The routes that are the same in every service, or null when the request is none of them.</summary>
     public OperationRoute? Resolve(StorageRequest request)
@@ -34,10 +36,10 @@ public sealed class ServiceProperties(StorageEngine storage)
         return (request.Method, request.Query("comp")) switch
         {
             ("GET", "properties") => new OperationRoute(GetProperties, async (_, _) =>
-                await XmlBody.WriteAsync(request.Http, 200, await GetAsync(request.Service))),
+                await XmlBody.WriteAsync(request.Http, 200, await GetAsync(request.Store, request.Service))),
             ("PUT", "properties") => new OperationRoute(SetProperties, async (_, _) =>
             {
-                await SetAsync(request.Service, await XmlBody.ReadAsync(request));
+                await SetAsync(request.Store, request.Service, await XmlBody.ReadAsync(request));
                 request.Http.Response.StatusCode = 202;
             }),
             ("GET", "stats") => new OperationRoute(GetStatistics, (_, _) => XmlBody.WriteAsync(request.Http, 200, Statistics(request.Now))),
@@ -45,26 +47,36 @@ public sealed class ServiceProperties(StorageEngine storage)
         };
     }
 
-    public async ValueTask<XElement> GetAsync(ServiceKind service)
+    public async ValueTask<XElement> GetAsync(StoreScope store, ServiceKind service)
     {
-        if (_cache.TryGetValue(service, out var cached))
+        if (accounts.Current.CreationOf(store) is { } known && _cache.TryGetValue((KeyOf(store, service), known), out var cached))
             return cached.Xml;
-        var xml = await storage.Database.ReadAsync(db => Load(db, service));
+        var (xml, creation) = await storage.Database.ReadAsync(db => (Load(db, store, service), db.CreationOf(store)));
         // A change that was saved in the meantime wins over what was read before it.
-        return _cache.GetOrAdd(service, (xml, 0)).Xml;
+        return creation is { } created ? _cache.GetOrAdd((KeyOf(store, service), created), (xml, 0)).Xml : xml;
     }
 
-    private static XElement Load(Db db, ServiceKind service) =>
-        db.Scalar<string>("SELECT xml FROM service_properties WHERE service = ?1", service.ToString()) is { } xml
+    /// <summary>For the transaction that deletes a store.</summary>
+    internal static void Delete(WriteDb db, StoreScope store)
+    {
+        foreach (var service in Enum.GetValues<ServiceKind>())
+            db.Execute("DELETE FROM service_properties WHERE service = ?1", KeyOf(store, service));
+    }
+
+    private static string KeyOf(StoreScope store, ServiceKind service) => store.Prefix + service;
+
+    private static XElement Load(Db db, StoreScope store, ServiceKind service) =>
+        db.Scalar<string>("SELECT xml FROM service_properties WHERE service = ?1", KeyOf(store, service)) is { } xml
             ? XElement.Parse(xml)
             : Defaults(service);
 
     /// <summary>Days during which a deleted blob can be restored, 0 when it is gone at once.</summary>
-    public async ValueTask<int> DeletedBlobDaysAsync() =>
-        (await GetAsync(ServiceKind.Blob)).Element(DeletedPolicy) is { } policy && IsTrue(policy, "Enabled") ? RetentionDays(policy) : 0;
+    public async ValueTask<int> DeletedBlobDaysAsync(StoreScope store) =>
+        (await GetAsync(store, ServiceKind.Blob)).Element(DeletedPolicy) is { } policy && IsTrue(policy, "Enabled") ? RetentionDays(policy) : 0;
 
     /// <summary>The static website, or null when it is turned off.</summary>
-    public async ValueTask<Website?> WebsiteAsync() => Website.Load((await GetAsync(ServiceKind.Blob)).Element(Website.Element));
+    public async ValueTask<Website?> WebsiteAsync(StoreScope store) =>
+        Website.Load((await GetAsync(store, ServiceKind.Blob)).Element(Website.Element));
 
     private static int RetentionDays(XElement policy) =>
         int.TryParse(policy.Element("Days")?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var days) ? days : 0;
@@ -73,7 +85,7 @@ public sealed class ServiceProperties(StorageEngine storage)
         string.Equals(parent.Element(name)?.Value, "true", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Replaces the elements that are present in the request and keeps the others.</summary>
-    private async Task SetAsync(ServiceKind service, XElement? update)
+    private async Task SetAsync(StoreScope store, ServiceKind service, XElement? update)
     {
         if (update is null || !string.Equals(update.Name.LocalName, "StorageServiceProperties", StringComparison.Ordinal))
             throw StorageException.InvalidXml("The body must be a StorageServiceProperties document.");
@@ -91,24 +103,28 @@ public sealed class ServiceProperties(StorageEngine storage)
         if (update.Element(Website.Element) is { } website)
             Website.Validate(website);
         var turnsOnWebsite = service == ServiceKind.Blob && Website.Load(update.Element(Website.Element)) is not null;
+        // The port of the website shows one store. Without an error here, nobody would find out why there is no page.
+        if (turnsOnWebsite && !store.IsMain)
+            throw StorageException.NotImplemented("A static website in another store than the main one");
 
-        var saved = await storage.Database.WriteAsync(db =>
+        var (saved, creation) = await storage.Database.WriteAsync(db =>
         {
+            db.RequireStore(store);
             // Read here and not before, so that two changes at once do not undo each other.
-            var merged = Load(db, service);
+            var merged = Load(db, store, service);
             foreach (var element in update.Elements())
             {
                 merged.Element(element.Name)?.Remove();
                 merged.Add(new XElement(element));
             }
 
-            db.Execute("DELETE FROM service_properties WHERE service = ?1", service.ToString());
-            db.Execute("INSERT INTO service_properties(service, xml) VALUES(?1, ?2)", service.ToString(), merged.ToString(SaveOptions.DisableFormatting));
-            if (turnsOnWebsite && db.FindContainer(Website.Container) is null)
-                db.InsertContainer(new ContainerRow(0, Website.Container, storage.NextETag(), DateTimeOffset.UtcNow, [], null, [], null));
-            return (Xml: merged, Tick: storage.NextTick());
+            db.Execute("DELETE FROM service_properties WHERE service = ?1", KeyOf(store, service));
+            db.Execute("INSERT INTO service_properties(service, xml) VALUES(?1, ?2)", KeyOf(store, service), merged.ToString(SaveOptions.DisableFormatting));
+            if (turnsOnWebsite && db.FindContainer(store.Resource(Website.Container)) is null)
+                db.InsertContainer(new ContainerRow(0, store.Resource(Website.Container), storage.NextETag(), DateTimeOffset.UtcNow, [], null, [], null));
+            return ((Xml: merged, Tick: storage.NextTick()), db.CreationOf(store)!.Value);
         });
-        _cache.AddOrUpdate(service, saved, (_, current) => current.Tick > saved.Tick ? current : saved);
+        _cache.AddOrUpdate((KeyOf(store, service), creation), saved,(_, current) => current.Tick > saved.Tick ? current : saved);
     }
 
     /// <summary>There is one copy of the data, so the secondary is always as current as the primary.</summary>

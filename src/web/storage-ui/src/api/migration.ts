@@ -22,6 +22,8 @@ export interface MigrationTarget {
 }
 
 export interface MigrationInput extends MigrationOptions {
+    /** Where everything goes. */
+    store: string;
     source: string;
     s3?: { endpoint: string; region: string; accessKey: string; secretKey: string };
     /** Left out to find out what there is. Nothing is written then. */
@@ -48,6 +50,8 @@ export interface MigrationRun extends MigrationOptions {
     state: "running" | "stopping" | "finished" | "stopped" | "failed";
     isCheck: boolean;
     message: string | null;
+    /** Where everything goes. */
+    store: string;
     source: { kind: SourceKind; label: string; endpoint: string | null; region: string | null; bucket: string | null };
     started: string;
     units: number;

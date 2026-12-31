@@ -155,8 +155,9 @@ public sealed class GatewayTests(GatewayTests.Server fixture) : IClassFixture<Ga
         var cookie = Assert.Single(answer.Headers.GetValues("Set-Cookie"));
         Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
         var session = await answer.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(BlobHost, session.GetProperty("addresses").GetProperty("blob").GetString());
-        Assert.Equal($"https://{TestAccount.Name}.table.{Suffix}", session.GetProperty("addresses").GetProperty("table").GetString());
+        var addresses = session.GetProperty("stores")[0].GetProperty("addresses");
+        Assert.Equal(BlobHost, addresses.GetProperty("blob").GetString());
+        Assert.Equal($"https://{TestAccount.Name}.table.{Suffix}", addresses.GetProperty("table").GetString());
 
         var name = cookie.Split(';')[0];
         Assert.Equal(200, (await _server.GetAsync($"{PageHost}/api/blob/{TestAccount.Name}?comp=list", ("Cookie", name), ("Sec-Fetch-Site", "same-origin"))).Status);
@@ -167,7 +168,7 @@ public sealed class GatewayTests(GatewayTests.Server fixture) : IClassFixture<Ga
         // Someone who uses the port of the page may not know the names of the gateway.
         using var direct = new HttpClient();
         using var other = await SignInAsync(direct, $"http://localhost:{_server.Process.UiPort}");
-        Assert.Equal(JsonValueKind.Null, (await other.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("addresses").ValueKind);
+        Assert.Equal(JsonValueKind.Null, (await other.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("stores")[0].GetProperty("addresses").ValueKind);
     }
 
     [Fact]

@@ -6,7 +6,7 @@ namespace FileBlobEmulator.Storage.Metadata;
 internal static class Schema
 {
     /// <summary>Raise this when a table changes, and add the migration of every dialect next to it.</summary>
-    public const long Version = 4;
+    public const long Version = 5;
 
     /// <summary>The version that added content_places.</summary>
     public const long FirstWithPlaces = 4;
@@ -221,6 +221,48 @@ internal static class Schema
         "ALTER TABLE pending_deletes ADD object_key {text}",
         // Where new content of the container goes. Empty for the bucket of the settings.
         "ALTER TABLE containers ADD place_id {int}"
+    ];
+
+    /// <summary>
+    /// More stores in one database, and who may do what. The names of containers, queues, tables and shares of another
+    /// store start with its name, see <see cref="StoreScope"/>, so no table had to be built again. A column store is empty
+    /// for the main store. Like <see cref="ToVersion3"/>, every statement has to work a second time.
+    /// </summary>
+    public static readonly string[] ToVersion5 =
+    [
+        // Without the main store, whose name is in the settings.
+        "{create} stores(name {id} NOT NULL PRIMARY KEY, created {int} NOT NULL)",
+        // Without a password it is an app, which has only keys.
+        """
+        {create} users(
+          name {id} NOT NULL PRIMARY KEY,
+          password {text},
+          must_change {int} NOT NULL,
+          is_admin {int} NOT NULL,
+          disabled {int} NOT NULL,
+          created {int} NOT NULL,
+          last_used {int})
+        """,
+        // A key without a user can do everything in its store. secret is encrypted, see SecretBox.
+        """
+        {create} access_keys(
+          name {id} NOT NULL PRIMARY KEY,
+          store {id} NOT NULL,
+          user_name {id},
+          secret {text} NOT NULL,
+          created {int} NOT NULL,
+          last_used {int})
+        """,
+        // name is one name, the beginning of names with a star at the end, or only the star.
+        """
+        {create} permissions(
+          id {identity},
+          user_name {id} NOT NULL,
+          store {id} NOT NULL,
+          service {id} NOT NULL,
+          name {id} NOT NULL,
+          role {id} NOT NULL)
+        """
     ];
 }
 

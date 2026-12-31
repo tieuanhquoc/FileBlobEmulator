@@ -35,7 +35,8 @@ try
     var storage = await StorageEngine.OpenAsync(options.Storage, loggers, replaced.Cancel);
     await using (storage.ConfigureAwait(false))
     {
-        var app = Build(args, options, storage);
+        using var accounts = await Accounts.LoadAsync(storage, options.Account, loggers.CreateLogger<Accounts>());
+        var app = Build(args, options, storage, accounts);
         await using (app.ConfigureAwait(false))
         {
             Log.Information("Account {Account}, {Storage}, {Scheme} on {Address}, ports {Ports}, web page {UiPort}, static website {WebPort}, gateway {GatewayPort}",
@@ -64,7 +65,7 @@ finally
     await Log.CloseAndFlushAsync();
 }
 
-static WebApplication Build(string[] args, ServerOptions options, StorageEngine storage)
+static WebApplication Build(string[] args, ServerOptions options, StorageEngine storage, Accounts accounts)
 {
     var builder = WebApplication.CreateSlimBuilder(args);
     builder.Host.UseSerilog();
@@ -72,7 +73,7 @@ static WebApplication Build(string[] args, ServerOptions options, StorageEngine 
     builder.Services
         .AddSingleton(storage)
         .AddSingleton(options)
-        .AddSingleton(options.Account)
+        .AddSingleton(accounts)
         .AddSingleton<RequestAuthenticator>()
         .AddSingleton<ServiceProperties>()
         .AddSingleton<StorageDispatcher>()
@@ -81,11 +82,10 @@ static WebApplication Build(string[] args, ServerOptions options, StorageEngine 
         .AddSingleton<IStorageProtocol, QueueProtocol>()
         .AddSingleton<IStorageProtocol, TableProtocol>()
         .AddSingleton<IStorageProtocol, ShareProtocol>()
-        .AddSingleton<UiSessions>()
-        .AddSingleton<MigrationRunner>()
-        .AddSingleton<UiEndpoint>()
         .AddSingleton<WebsiteEndpoint>()
+        .AddHostedService<KeyUseRecorder>()
         .AddHostedService<ExpiredDataCleanup>();
+    AddPage(builder.Services);
 
     var app = builder.Build();
     // The ports close after this, and the tool uses them.
@@ -101,13 +101,13 @@ static WebApplication Build(string[] args, ServerOptions options, StorageEngine 
         });
     }
 
-    app.MapWhen(http => IsHealthCheck(http, options), health => health.Run(http => AnswerHealthAsync(http, storage)));
-    app.MapWhen(http => options.FindSite(http) is { Kind: SiteKind.Page }, UiPage.Map);
-    app.MapWhen(http => options.FindSite(http) is { Kind: SiteKind.Website },
+    app.MapWhen(http => IsHealthCheck(http, options, accounts), health => health.Run(http => AnswerHealthAsync(http, storage)));
+    app.MapWhen(http => options.FindSite(http, accounts.Current) is { Kind: SiteKind.Page }, UiPage.Map);
+    app.MapWhen(http => options.FindSite(http, accounts.Current) is { Kind: SiteKind.Website },
         site => site.Run(http => http.RequestServices.GetRequiredService<WebsiteEndpoint>().HandleAsync(http)));
     app.Run(async http =>
     {
-        if (options.FindSite(http) is not { } site)
+        if (options.FindSite(http, accounts.Current) is not { } site)
         {
             http.Response.StatusCode = StatusCodes.Status404NotFound;
             await http.Response.WriteAsync(options.Gateway is { GoesByPath: true }
@@ -124,7 +124,15 @@ static WebApplication Build(string[] args, ServerOptions options, StorageEngine 
     return app;
 }
 
-static bool IsHealthCheck(HttpContext http, ServerOptions options)
+static void AddPage(IServiceCollection services) => services
+    .AddSingleton<UiSessions>()
+    .AddSingleton<PasswordCheck>()
+    .AddSingleton<SessionApi>()
+    .AddSingleton<AccountsApi>()
+    .AddSingleton<MigrationRunner>()
+    .AddSingleton<UiEndpoint>();
+
+static bool IsHealthCheck(HttpContext http, ServerOptions options, Accounts accounts)
 {
     var byPath = options.Gateway is { GoesByPath: true } gateway && http.Connection.LocalPort == gateway.Port;
     if (!HttpMethods.IsGet(http.Request.Method) || !http.Request.Path.Equals(byPath ? PathRouting.HealthPath : "/health", StringComparison.Ordinal))
@@ -134,8 +142,8 @@ static bool IsHealthCheck(HttpContext http, ServerOptions options)
     // Where the account is in the path, it cannot collide, because a request for an account alone is never a plain GET.
     // In the gateway the same path is a blob or a file of the website. The other names are left for the check of a proxy.
     return http.Connection.LocalPort == options.Gateway?.Port
-        ? options.FindSite(http) is null or { Kind: SiteKind.Page }
-        : options.FindSite(http) is { Kind: SiteKind.Storage };
+        ? options.FindSite(http, accounts.Current) is null or { Kind: SiteKind.Page }
+        : options.FindSite(http, accounts.Current) is { Kind: SiteKind.Storage };
 }
 
 static void Listen(KestrelServerOptions kestrel, ServerOptions options)

@@ -28,7 +28,8 @@ public sealed partial class BlobProtocol
         // No container is hidden for belonging to the system.
         var includes = Includes(request, "metadata", "deleted", "system");
         var withMetadata = includes.Contains("metadata");
-        var rows = await storage.Database.ReadAsync(db => db.ContainersAfter(prefix, marker, includes.Contains("deleted"), request.Now, limit + 1));
+        var rows = await storage.Database.ReadAsync(db => db.ContainersAfter(
+            request.Store, prefix, marker, includes.Contains("deleted"), request.Now, limit + 1, grant.Sees(request)));
         var more = rows.Count > limit;
         await XmlBody.WriteAsync(request.Http, 200, new XElement("EnumerationResults",
             new XAttribute("ServiceEndpoint", request.Endpoint + "/"),
@@ -56,8 +57,10 @@ public sealed partial class BlobProtocol
         var after = request.LongQuery("marker") ?? 0;
         var found = await storage.Database.ReadAsync(db =>
         {
-            var container = request.Resource is null ? null : db.GetContainer(request.Resource);
-            return db.TaggedBlobsAfter(container?.Id, after).Where(blob => filter.Matches(blob.Container, blob.Tags)).Take(limit + 1).ToList();
+            var container = request.Resource is null ? null : db.GetContainer(request.Key);
+            var isVisible = grant.Sees(request);
+            return db.TaggedBlobsAfter(request.Store, container?.Id, after)
+                .Where(blob => isVisible(blob.Container) && filter.Matches(blob.Container, blob.Tags)).Take(limit + 1).ToList();
         });
 
         var next = found.Count > limit ? found[limit - 1].Id.ToString(CultureInfo.InvariantCulture) : "";

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { ItemKind, MigrationItem, MigrationRun } from "@/api/migration";
-import { type Choice, draftOf, emptyDraft, hasKeys, progressOf, review, targetsAgain, toInput, toTargets, withParents } from "@/lib/migration";
+import { type Choice, draftFor, draftOf, emptyDraft, hasKeys, progressOf, review, targetsAgain, toInput, toTargets, withDraft, withParents, withSource } from "@/lib/migration";
 
 const item = (kind: ItemKind, name: string, more: Partial<MigrationItem> = {}): MigrationItem => ({
     kind,
@@ -73,7 +73,8 @@ describe("a run", () => {
         const draft = draftOf({ source, overwrite: true, queueMessages: false, dataLake: false } as MigrationRun);
         expect(draft.source).toMatchObject({ kind: "s3", endpoint: "http://s3", region: "", bucket: "b" });
         expect(hasKeys(draft.source)).toBe(false);
-        expect(toInput({ ...draft, source: { ...draft.source, accessKey: "k", secretKey: "s" } })).toEqual({
+        expect(toInput("main1", { ...draft, source: { ...draft.source, accessKey: "k", secretKey: "s" } })).toEqual({
+            store: "main1",
             source: "s3://b",
             s3: { endpoint: "http://s3", region: "", accessKey: "k", secretKey: "s" },
             overwrite: true,
@@ -86,8 +87,8 @@ describe("a run", () => {
 
 test("only the fields of the chosen kind are sent", () => {
     const source = { ...emptyDraft.source, kind: "link" as const, connection: "secret", link: " https://x/y?sig=1 ", secretKey: "other" };
-    expect(JSON.stringify(toInput({ ...emptyDraft, source }))).not.toMatch(/secret|other/);
-    expect(toInput({ ...emptyDraft, source }).source).toBe("https://x/y?sig=1");
+    expect(JSON.stringify(toInput("main1", { ...emptyDraft, source }))).not.toMatch(/secret|other/);
+    expect(toInput("main1", { ...emptyDraft, source }).source).toBe("https://x/y?sig=1");
 });
 
 test("a place comes with every folder above it", () => {
@@ -96,4 +97,14 @@ test("a place comes with every folder above it", () => {
         { container: "a", path: "b/" },
         { container: "a", path: "b/c/" },
     ]);
+});
+
+test("decisions are kept for every store, and dropped with the source", () => {
+    const choice = { isChosen: true, to: "x", folder: "" };
+    const first = withDraft("main1", undefined, { ...emptyDraft, choices: { "container/a": choice } });
+    const both = withDraft("other", first, { ...draftFor("other", first), options: { ...emptyDraft.options, overwrite: true } });
+    expect(draftFor("other", both).choices).toEqual({});
+    expect(draftFor("main1", both)).toMatchObject({ choices: { "container/a": choice }, options: { overwrite: true } });
+    const changed = withSource(draftFor("other", both), { ...emptyDraft.source, kind: "s3" });
+    expect(draftFor("main1", changed)).toEqual({ ...emptyDraft, source: { ...emptyDraft.source, kind: "s3" }, options: { ...emptyDraft.options, overwrite: true } });
 });

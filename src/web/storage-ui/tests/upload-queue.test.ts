@@ -14,7 +14,7 @@ let sent: string[];
 let finished: string[][];
 let queue: UploadQueue;
 
-const store = { key: () => ["c"], upload: () => Promise.reject(new Error("The queue only passes this on.")) };
+const store = { account: "main1", name: "c", key: () => ["c"], upload: () => Promise.reject(new Error("The queue only passes this on.")) };
 const settle = () => new Promise((resolve) => setTimeout(resolve));
 const states = () => queue.getSnapshot().map(({ name, state }) => `${name} ${state}`);
 const files = (...names: string[]) => names.map((name) => ({ name, file: new File(["x"], name) }));

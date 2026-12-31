@@ -21,8 +21,8 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
     private static readonly DateTimeOffset NeverExpires = new(9999, 12, 31, 23, 59, 59, TimeSpan.Zero);
 
     // Permissions follow the SAS tables of the public protocol.
-    private static readonly Operation ListQueuesOperation = new("ListQueues", "", "s", "l");
-    private static readonly Operation CreateOperation = new("CreateQueue", "", "c", "cw", IsWrite: true);
+    private static readonly Operation ListQueuesOperation = new("ListQueues", "", "s", "l") { HandlerChecksRights = true };
+    private static readonly Operation CreateOperation = new("CreateQueue", "", "c", "cw", IsWrite: true) { AlreadyExistsCode = "QueueAlreadyExists" };
     private static readonly Operation DeleteOperation = new("DeleteQueue", "", "c", "d", IsWrite: true);
     private static readonly Operation GetOperation = new("GetQueueMetadata", "r", "c", "r");
     private static readonly Operation SetMetadataOperation = new("SetQueueMetadata", "", "c", "w", IsWrite: true);
@@ -37,7 +37,7 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
 
     public ServiceKind Kind => ServiceKind.Queue;
 
-    public async Task<ResourceAccess?> LoadAccessAsync(string resource) =>
+    public async Task<ResourceAccess?> LoadAccessAsync(ResourceKey resource) =>
         await storage.Database.ReadAsync(db => db.FindQueue(resource)) is { } queue ? new ResourceAccess(null, queue.Policies) : null;
 
     public Task WriteErrorAsync(HttpContext http, StorageException failure, string requestId) =>
@@ -94,7 +94,7 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
         var marker = request.Query("marker") ?? "";
         var limit = MaxResults(request);
         var withMetadata = Includes(request, "metadata").Contains("metadata");
-        var rows = await storage.Database.ReadAsync(db => db.QueuesAfter(prefix, marker, limit + 1));
+        var rows = await storage.Database.ReadAsync(db => db.QueuesAfter(request.Store, prefix, marker, limit + 1, grant.Sees(request)));
         await XmlBody.WriteAsync(request.Http, 200, new XElement("EnumerationResults",
             new XAttribute("ServiceEndpoint", request.Endpoint + "/"),
             Optional("Prefix", prefix), Optional("Marker", marker), new XElement("MaxResults", limit),
@@ -109,9 +109,9 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
         var metadata = request.Metadata();
         request.Http.Response.StatusCode = await storage.Database.WriteAsync(db =>
         {
-            if (db.FindQueue(request.Resource!) is not { } existing)
+            if (db.FindQueue(request.Key) is not { } existing)
             {
-                db.InsertQueue(request.Resource!, metadata);
+                db.InsertQueue(request.Key, metadata);
                 return 201;
             }
 
@@ -124,7 +124,7 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
 
     private async Task DeleteQueue(StorageRequest request, Grant grant)
     {
-        await storage.Database.WriteAsync(db => db.DeleteQueue(db.GetQueue(request.Resource).Id));
+        await storage.Database.WriteAsync(db => db.DeleteQueue(db.GetQueue(request.Key).Id));
         request.Http.Response.StatusCode = 204;
     }
 
@@ -132,7 +132,7 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
     {
         var (queue, count) = await storage.Database.ReadAsync(db =>
         {
-            var row = db.GetQueue(request.Resource);
+            var row = db.GetQueue(request.Key);
             return (row, db.CountMessages(row.Id, request.Now));
         });
         WriteMetadataHeaders(request.Http.Response.Headers, queue.Metadata);
@@ -143,17 +143,17 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
     private async Task SetQueueMetadata(StorageRequest request, Grant grant)
     {
         var metadata = request.Metadata();
-        await storage.Database.WriteAsync(db => db.SaveQueue(db.GetQueue(request.Resource) with { Metadata = metadata }));
+        await storage.Database.WriteAsync(db => db.SaveQueue(db.GetQueue(request.Key) with { Metadata = metadata }));
         request.Http.Response.StatusCode = 204;
     }
 
     private async Task GetQueueAcl(StorageRequest request, Grant grant) => await XmlBody.WriteAsync(request.Http, 200,
-        AccessPolicies.ToXml((await storage.Database.ReadAsync(db => db.GetQueue(request.Resource))).Policies));
+        AccessPolicies.ToXml((await storage.Database.ReadAsync(db => db.GetQueue(request.Key))).Policies));
 
     private async Task SetQueueAcl(StorageRequest request, Grant grant)
     {
         var policies = AccessPolicies.FromXml(await XmlBody.ReadAsync(request));
-        await storage.Database.WriteAsync(db => db.SaveQueue(db.GetQueue(request.Resource) with { Policies = policies }));
+        await storage.Database.WriteAsync(db => db.SaveQueue(db.GetQueue(request.Key) with { Policies = policies }));
         request.Http.Response.StatusCode = 204;
     }
 
@@ -170,7 +170,7 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
         var endless = timeToLive == -1 || timeToLive >= (NeverExpires - request.Now).TotalSeconds;
         var message = new MessageRow(0, Guid.NewGuid().ToString(), request.Now, endless ? NeverExpires : request.Now.AddSeconds(timeToLive),
             request.Now.AddSeconds(delay), NewPopReceipt(), 0, text);
-        await storage.Database.WriteAsync(db => db.InsertMessage(db.GetQueue(request.Resource).Id, message));
+        await storage.Database.WriteAsync(db => db.InsertMessage(db.GetQueue(request.Key).Id, message));
         await XmlBody.WriteAsync(request.Http, 201, new XElement("QueueMessagesList", new XElement("QueueMessage",
             Identity(message), Receipt(message))));
     }
@@ -180,12 +180,12 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
         var count = MessageCount(request);
         var hidden = InRange(request, "visibilitytimeout", 1, MaxVisibilityTimeout) ?? DefaultVisibilityTimeout;
         // Clients poll empty queues all the time. Looking first avoids a disk write for each of those polls.
-        var anything = await storage.Database.ReadAsync(db => db.VisibleMessages(db.GetQueue(request.Resource).Id, request.Now, 1).Count > 0);
+        var anything = await storage.Database.ReadAsync(db => db.VisibleMessages(db.GetQueue(request.Key).Id, request.Now, 1).Count > 0);
         var messages = !anything
             ? []
             : await storage.Database.WriteAsync(db =>
             {
-                var queue = db.GetQueue(request.Resource);
+                var queue = db.GetQueue(request.Key);
                 db.DeleteExpiredMessages(queue.Id, request.Now);
                 var taken = db.VisibleMessages(queue.Id, request.Now, count).ConvertAll(row => row with
                 {
@@ -201,14 +201,14 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
     private async Task PeekMessages(StorageRequest request, Grant grant)
     {
         var count = MessageCount(request);
-        var messages = await storage.Database.ReadAsync(db => db.VisibleMessages(db.GetQueue(request.Resource).Id, request.Now, count));
+        var messages = await storage.Database.ReadAsync(db => db.VisibleMessages(db.GetQueue(request.Key).Id, request.Now, count));
         await XmlBody.WriteAsync(request.Http, 200, new XElement("QueueMessagesList", messages.Select(message =>
             new XElement("QueueMessage", Identity(message), Content(message)))));
     }
 
     private async Task ClearMessages(StorageRequest request, Grant grant)
     {
-        await storage.Database.WriteAsync(db => db.ClearMessages(db.GetQueue(request.Resource).Id));
+        await storage.Database.WriteAsync(db => db.ClearMessages(db.GetQueue(request.Key).Id));
         request.Http.Response.StatusCode = 204;
     }
 
@@ -237,7 +237,7 @@ public sealed class QueueProtocol(StorageEngine storage, ServiceProperties prope
     private static MessageRow FindMessage(Db db, StorageRequest request)
     {
         var receipt = request.Query("popreceipt") ?? throw MissingQuery("popreceipt");
-        return db.GetMessage(db.GetQueue(request.Resource).Id, request.Item!["messages/".Length..].TrimEnd('/'), receipt, request.Now);
+        return db.GetMessage(db.GetQueue(request.Key).Id, request.Item!["messages/".Length..].TrimEnd('/'), receipt, request.Now);
     }
 
     private static async Task<string?> ReadTextAsync(StorageRequest request)
